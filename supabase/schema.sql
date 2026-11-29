@@ -8697,3 +8697,227 @@ end;
 $$;
 grant execute on function mochila_mi_estado() to authenticated;
 
+
+-- ============================================================
+-- Mochila Jugona Exploradora: registro de todo lo que pasa (quién se apunta,
+-- a quién le llega el turno, quién acepta, pasa el turno, no contesta en 24 h,
+-- se desapunta, se la lleva, la devuelve, cambios de la Junta y los emails).
+-- Lo escribe solo la base de datos (disparador en mochila_cola) y las funciones
+-- de Netlify (emails). La Junta lo ve en Panel → Mochila → Registro.
+
+create table if not exists mochila_registro (
+  id uuid primary key default gen_random_uuid(),
+  creado_en timestamptz not null default now(),
+  mochila_cola_id uuid,                 -- sin FK: la fila de la lista puede desaparecer
+  socio_id uuid references socios(id) on delete set null,
+  familia text not null,                -- nombre en ese momento
+  accion text not null,                 -- apuntada, turno, aceptada, pasa_turno, caducada, desapuntada, quitada, entregada, devuelta, fechas, puesto, email, email_error
+  detalle text,
+  quien text                            -- 'familia', 'junta: <nombre>', 'automatico'
+);
+create index if not exists mochila_registro_fecha on mochila_registro (creado_en desc);
+alter table mochila_registro enable row level security;
+drop policy if exists "admins ven el registro de la mochila" on mochila_registro;
+create policy "admins ven el registro de la mochila" on mochila_registro for select using (is_admin());
+grant select on mochila_registro to authenticated;
+
+create or replace function mochila_nombre_familia(e mochila_cola)
+returns text language sql stable security definer set search_path = public as $$
+  select case when e.tipo = 'socio' then
+    coalesce((select coalesce(s.numero_socio_completo || ' · ', '') || coalesce(string_agg(a.nombre || ' ' || coalesce(a.apellidos, ''), ' y ' order by a.created_at), '')
+              from socios s left join adultos a on a.socio_id = s.id where s.id = e.socio_id group by s.numero_socio_completo), 'Familia socia')
+  else coalesce(e.nombre_contacto, '') || ' (no socia)' end;
+$$;
+
+create or replace function mochila_registrar()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare
+  e mochila_cola := coalesce(new, old);
+  v_quien text;
+  v_familia text;
+  v_acc text; v_det text;
+  dia text;
+begin
+  -- Quién lo hace: sin usuario = automático (crono o función del servidor)
+  if auth.uid() is null then v_quien := 'automatico';
+  elsif is_admin() and (e.socio_id is null or e.socio_id is distinct from mi_socio_id()) then
+    v_quien := 'junta: ' || coalesce((select nombre || ' ' || coalesce(apellidos, '') from adultos where id = auth.uid()), '');
+  else v_quien := 'familia';
+  end if;
+  v_familia := mochila_nombre_familia(e);
+
+  if tg_op = 'INSERT' then
+    v_acc := 'apuntada'; v_det := 'Se apunta a la lista en el puesto ' || new.posicion || '.';
+  elsif tg_op = 'DELETE' then
+    if old.estado = 'la_tiene' then v_acc := 'devuelta'; v_det := 'Devuelve la mochila.';
+    elsif old.estado = 'asignada' and v_quien = 'automatico' and old.notificado_en < now() - interval '24 hours' then
+      v_acc := 'caducada'; v_det := 'No acepta el turno en 24 horas: sale de la lista.';
+    elsif v_quien like 'junta:%' then v_acc := 'quitada'; v_det := 'La Junta la quita de la lista' || case when old.estado in ('asignada', 'aceptada') then ' (tenía el turno).' else '.' end;
+    else v_acc := 'desapuntada'; v_det := 'Se desapunta de la lista' || case when old.estado in ('asignada', 'aceptada') then ' (tenía el turno).' else '.' end;
+    end if;
+  else  -- UPDATE
+    dia := case when new.fecha_entrega is not null then ' Entrega: ' || to_char(new.fecha_entrega, 'DD/MM/YYYY') || ', devolución: ' || to_char(new.fecha_devolucion_prevista, 'DD/MM/YYYY') || '.' else '' end;
+    if new.estado is distinct from old.estado then
+      if new.estado = 'asignada' then v_acc := 'turno';
+        v_det := case when v_quien like 'junta:%' then 'La Junta le asigna el turno.' else 'Le llega el turno (la familia anterior lo pasó, se desapuntó o no contestó).' end || dia;
+      elsif new.estado = 'aceptada' then v_acc := 'aceptada'; v_det := 'Acepta el turno («La queremos»).' || dia;
+      elsif new.estado = 'la_tiene' then v_acc := 'entregada'; v_det := 'Se lleva la mochila.' || dia;
+      elsif new.estado = 'espera' and old.estado = 'asignada' then v_acc := 'pasa_turno'; v_det := 'Pasa el turno («Esperar una semana más»). Nuevo puesto: ' || new.posicion || '.';
+      elsif new.estado = 'espera' then v_acc := 'turno'; v_det := 'Vuelve a la lista de espera.';
+      end if;
+    elsif new.fecha_entrega is distinct from old.fecha_entrega or new.fecha_devolucion_prevista is distinct from old.fecha_devolucion_prevista then
+      v_acc := 'fechas'; v_det := 'Cambian las fechas.' || dia;
+    elsif new.posicion is distinct from old.posicion and v_quien like 'junta:%' then
+      v_acc := 'puesto'; v_det := 'La Junta la cambia de puesto: del ' || old.posicion || ' al ' || new.posicion || '.';
+    end if;
+  end if;
+  if v_acc is not null then
+    insert into mochila_registro (mochila_cola_id, socio_id, familia, accion, detalle, quien)
+    values (e.id, e.socio_id, v_familia, v_acc, v_det, v_quien);
+  end if;
+  return coalesce(new, old);
+end;
+$$;
+
+drop trigger if exists mochila_cola_registro on mochila_cola;
+create trigger mochila_cola_registro after insert or update or delete on mochila_cola
+  for each row execute function mochila_registrar();
+
+-- Lo que ya había: los préstamos de la Mochila (mochila_historial), para que el registro no empiece vacío
+insert into mochila_registro (creado_en, socio_id, familia, accion, detalle, quien)
+select h.created_at, h.socio_id, coalesce(h.numero_socio_completo || ' · ', '') || h.nombre_familia, 'devuelta',
+       'Préstamo del ' || to_char(h.fecha_entrega, 'DD/MM/YYYY') || ' al ' || to_char(h.fecha_devolucion, 'DD/MM/YYYY') || ' (anterior al registro).', 'automatico'
+from mochila_historial h
+where not exists (select 1 from mochila_registro r where r.accion = 'devuelta' and r.detalle like '%(anterior al registro).' and r.creado_en = h.created_at);
+
+
+-- ============================================================
+-- Mochila: quien ha pasado el turno de una semana («Esperar una semana más»)
+-- no vuelve a recibir el turno de ESA semana. Antes, si dos familias seguidas
+-- lo pasaban (o la siguiente no contestaba), el turno volvía a la primera y
+-- podía quedar dando vueltas entre las dos.
+-- El turno de esa semana pasa a la siguiente que espera y NO la ha pasado ya;
+-- las que la han pasado se quedan delante, en el mismo orden entre ellas.
+
+alter table mochila_cola add column if not exists paso_turno_para date;   -- fecha de entrega del turno que pasó
+
+-- Siguiente que espera y no ha pasado el turno de ese día
+create or replace function mochila_siguiente_para(p_fecha date)
+returns uuid language sql stable security definer set search_path = public as $$
+  select id from mochila_cola
+  where estado = 'espera' and (p_fecha is null or paso_turno_para is distinct from p_fecha)
+  order by posicion limit 1;
+$$;
+revoke all on function mochila_siguiente_para(date) from public, anon, authenticated;
+
+-- «Esperar una semana más»: cambia el puesto con la siguiente que no lo ha pasado ya.
+-- Si detrás no hay nadie, o solo familias que ya lo han pasado, esta semana no se la lleva nadie.
+create or replace function mochila_esperar_semana()
+returns uuid language plpgsql security definer set search_path = public as $$
+declare e mochila_cola; s mochila_cola;
+begin
+  lock table mochila_cola in share row exclusive mode;
+  select * into e from mochila_cola where socio_id = mi_socio_id();
+  if not found or e.estado <> 'asignada' then
+    raise exception 'Ahora mismo no tenéis turno para la mochila.';
+  end if;
+  select * into s from mochila_cola
+  where estado = 'espera' and posicion > e.posicion
+    and (e.fecha_entrega is null or paso_turno_para is distinct from e.fecha_entrega)
+  order by posicion limit 1;
+  set constraints mochila_cola_posicion_unica deferred;
+  if not found then
+    -- Detrás no queda nadie, o solo familias que ya han pasado este turno: esta semana
+    -- no se la lleva nadie. Esta familia vuelve a esperar detrás de ellas (que mantienen su orden).
+    update mochila_cola set posicion = posicion - 1 where estado = 'espera' and posicion > e.posicion;
+    update mochila_cola set posicion = (select coalesce(max(posicion), 0) + 1 from mochila_cola where id <> e.id), estado = 'espera', notificado_en = null,
+      paso_turno_para = e.fecha_entrega, fecha_entrega = null, fecha_devolucion_prevista = null where id = e.id;
+    return null;
+  end if;
+  update mochila_cola set posicion = s.posicion, estado = 'espera', notificado_en = null,
+    paso_turno_para = e.fecha_entrega,
+    fecha_entrega = null, fecha_devolucion_prevista = null where id = e.id;
+  update mochila_cola set posicion = e.posicion, estado = 'asignada', notificado_en = now(),
+    fecha_entrega = e.fecha_entrega, fecha_devolucion_prevista = e.fecha_devolucion_prevista where id = s.id;
+  return s.id;
+end;
+$$;
+grant execute on function mochila_esperar_semana() to authenticated;
+
+-- Desapuntarse con el turno: pasa a la siguiente que no lo ha pasado ya
+create or replace function mochila_desapuntarse()
+returns uuid language plpgsql security definer set search_path = public as $$
+declare e mochila_cola; v_sig uuid;
+begin
+  lock table mochila_cola in share row exclusive mode;
+  select * into e from mochila_cola where socio_id = mi_socio_id();
+  if not found then raise exception 'No estáis en la lista de la mochila.'; end if;
+  if e.estado = 'la_tiene' then
+    raise exception 'Tenéis la mochila en casa: devolvedla a la Junta antes de desapuntaros.';
+  end if;
+  delete from mochila_cola where id = e.id;
+  perform mochila_compactar();
+  if e.estado in ('asignada', 'aceptada') then
+    v_sig := mochila_siguiente_para(e.fecha_entrega);
+    if v_sig is not null then
+      update mochila_cola set estado = 'asignada', notificado_en = now(),
+        fecha_entrega = e.fecha_entrega, fecha_devolucion_prevista = e.fecha_devolucion_prevista where id = v_sig;
+    end if;
+  end if;
+  return v_sig;
+end;
+$$;
+grant execute on function mochila_desapuntarse() to authenticated;
+
+-- 24 h sin contestar: sale de la lista y el turno pasa a la siguiente que no lo ha pasado ya
+create or replace function mochila_caducar_turno()
+returns uuid language plpgsql security definer set search_path = public as $$
+declare e mochila_cola; v_sig uuid;
+begin
+  lock table mochila_cola in share row exclusive mode;
+  select * into e from mochila_cola where estado = 'asignada' and notificado_en < now() - interval '24 hours';
+  if not found then return null; end if;
+  delete from mochila_cola where id = e.id;
+  perform mochila_compactar();
+  v_sig := mochila_siguiente_para(e.fecha_entrega);
+  if v_sig is not null then
+    update mochila_cola set estado = 'asignada', notificado_en = now(),
+      fecha_entrega = e.fecha_entrega, fecha_devolucion_prevista = e.fecha_devolucion_prevista where id = v_sig;
+  end if;
+  return v_sig;
+end;
+$$;
+revoke all on function mochila_caducar_turno() from public, anon, authenticated;
+
+-- La cuenta principal (superadmin) pasa el turno de la familia que lo tiene (sin aceptar) a la siguiente,
+-- igual que si la familia pulsara «Esperar una semana más»
+create or replace function mochila_admin_pasar_turno()
+returns uuid language plpgsql security definer set search_path = public as $$
+declare e mochila_cola; s mochila_cola;
+begin
+  if not es_admin_principal() then raise exception 'Solo la cuenta principal (superadmin) puede hacer esto.'; end if;
+  lock table mochila_cola in share row exclusive mode;
+  select * into e from mochila_cola where estado = 'asignada';
+  if not found then raise exception 'Ahora mismo ninguna familia tiene el turno sin aceptar.'; end if;
+  select * into s from mochila_cola
+  where estado = 'espera' and posicion > e.posicion
+    and (e.fecha_entrega is null or paso_turno_para is distinct from e.fecha_entrega)
+  order by posicion limit 1;
+  set constraints mochila_cola_posicion_unica deferred;
+  if not found then
+    update mochila_cola set posicion = posicion - 1 where estado = 'espera' and posicion > e.posicion;
+    update mochila_cola set posicion = (select coalesce(max(posicion), 0) + 1 from mochila_cola where id <> e.id), estado = 'espera', notificado_en = null,
+      paso_turno_para = e.fecha_entrega, fecha_entrega = null, fecha_devolucion_prevista = null where id = e.id;
+    return null;
+  end if;
+  update mochila_cola set posicion = s.posicion, estado = 'espera', notificado_en = null,
+    paso_turno_para = e.fecha_entrega,
+    fecha_entrega = null, fecha_devolucion_prevista = null where id = e.id;
+  update mochila_cola set posicion = e.posicion, estado = 'asignada', notificado_en = now(),
+    fecha_entrega = e.fecha_entrega, fecha_devolucion_prevista = e.fecha_devolucion_prevista where id = s.id;
+  return s.id;
+end;
+$$;
+revoke all on function mochila_admin_pasar_turno() from public, anon;
+grant execute on function mochila_admin_pasar_turno() to authenticated;
+

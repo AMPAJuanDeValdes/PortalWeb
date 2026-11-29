@@ -10,6 +10,20 @@
 
 const { enviarEmail, plantillaMochilaTurno } = require('./email');
 
+// Apunta un email de la Mochila en el registro (Panel → Mochila → Registro).
+// Si el registro falla, no pasa nada: el email ya está enviado (o no).
+async function registrarEmailMochila(sb, { colaId = null, socioId = null, familia, asunto, a, error = null, quien = 'automatico' }) {
+  try {
+    let nombre = familia;
+    if (!nombre && socioId) {
+      const { data: s } = await sb.from('socios').select('numero_socio_completo, adultos(nombre, apellidos)').eq('id', socioId).maybeSingle();
+      nombre = s ? [s.numero_socio_completo, (s.adultos || []).map(x => `${x.nombre} ${x.apellidos || ''}`.trim()).join(' y ')].filter(Boolean).join(' · ') : '';
+    }
+    await sb.from('mochila_registro').insert({ mochila_cola_id: colaId, socio_id: socioId, familia: nombre || a || 'Sin nombre',
+      accion: error ? 'email_error' : 'email', detalle: (error ? 'No se pudo enviar el email «' : 'Email «') + asunto + '» a ' + a + (error ? ': ' + error : '.'), quien });
+  } catch (e) { console.error('Mochila: no se pudo apuntar el email en el registro:', e.message); }
+}
+
 async function notificarNuevoTurno(supabaseAdmin, nuevoP1Id) {
   if (!nuevoP1Id) return;
 
@@ -55,8 +69,10 @@ async function notificarNuevoTurno(supabaseAdmin, nuevoP1Id) {
   try {
     await enviarEmail({ to: email, subject, text });
     await supabaseAdmin.from('mochila_cola').update({ aviso_enviado_en: new Date().toISOString() }).eq('id', nuevoP1Id);
+    await registrarEmailMochila(supabaseAdmin, { colaId: nuevoP1Id, socioId: entrada.socio_id, familia: entrada.tipo === 'socio' ? null : entrada.nombre_contacto + ' (no socia)', asunto: subject, a: email });
   } catch (e) {
     console.error('No se pudo enviar el aviso de la Mochila:', e.message);
+    await registrarEmailMochila(supabaseAdmin, { colaId: nuevoP1Id, socioId: entrada.socio_id, familia: entrada.tipo === 'socio' ? null : entrada.nombre_contacto + ' (no socia)', asunto: subject, a: email, error: e.message });
   }
 }
 
@@ -90,4 +106,4 @@ async function accionMochila(event, rpc, { soloAdmin = false, parametros = null 
   return json(200, { ok: true, avisada: !!idAviso });
 }
 
-module.exports = { notificarNuevoTurno, accionMochila };
+module.exports = { notificarNuevoTurno, accionMochila, registrarEmailMochila };

@@ -10,6 +10,7 @@
 //   Con adultoId o mochilaColaId, la vista previa devuelve también «para»
 
 const { createClient } = require('@supabase/supabase-js');
+const { registrarEmailMochila } = require('./_lib/mochila');
 const { enviarEmail, conFirma } = require('./_lib/email');
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
@@ -78,10 +79,20 @@ exports.handler = async (event) => {
 
   // A una persona o a una familia concreta, en «Para»
   if (concretos) {
+    // Email a una familia de la Mochila: queda en su registro
+    const apuntar = async (error) => {
+      if (!payload.mochilaColaId) return;
+      const { data: e } = await supabaseAdmin.from('mochila_cola').select('id, tipo, socio_id, nombre_contacto').eq('id', String(payload.mochilaColaId)).maybeSingle();
+      const { data: yo } = await supabaseAdmin.from('adultos').select('nombre, apellidos').eq('id', userData.user.id).maybeSingle();
+      await registrarEmailMochila(supabaseAdmin, { colaId: e?.id || null, socioId: e?.socio_id || null, familia: e && e.tipo !== 'socio' ? e.nombre_contacto + ' (no socia)' : null,
+        asunto, a: concretos.map(d => d.email).join(', '), error, quien: 'junta: ' + (yo ? `${yo.nombre} ${yo.apellidos || ''}`.trim() : '') });
+    };
     try {
       await enviarEmail({ to: paraTexto, subject: asunto, text: cuerpo });
+      await apuntar(null);
       return { statusCode: 200, body: JSON.stringify({ ok: true, enviados: concretos.length, a: concretos.map(d => d.email).join(', ') }) };
     } catch (err) {
+      await apuntar(err.message || 'Error al enviar');
       return { statusCode: 500, body: JSON.stringify({ error: err.message || 'Error al enviar' }) };
     }
   }

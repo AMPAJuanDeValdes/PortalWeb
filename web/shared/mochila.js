@@ -73,11 +73,11 @@ function mochilaFecha(f) {
 }
 function mochilaFamilias(n) { return n === 1 ? 'familia' : 'familias'; }
 
-// Botones del turno: «La queremos» y, si hay alguien detrás, «Esperar una semana más»
+// Botones del turno: «La queremos» y «Esperar una semana más» (si nadie más puede recibir el turno, esa semana no se la lleva nadie)
 function mochilaBotonesTurno(cont, est, alTerminar) {
   cont.innerHTML = `<div class="mochila-acciones">
       <button type="button" class="btn btn-cta" data-a="si">La queremos</button>
-      ${est.hay_detras ? '<button type="button" class="btn btn-outline" data-a="esperar">Esperar una semana más</button>' : ''}
+      <button type="button" class="btn btn-outline" data-a="esperar">Esperar una semana más</button>
     </div>
     <p class="msg-error" hidden></p>`;
   const err = cont.querySelector('.msg-error');

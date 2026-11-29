@@ -136,6 +136,23 @@
     <p class="section-label">Historial</p>
     <div style="overflow-x:auto;"><table class="h"><thead><tr><th>Familia</th><th>Nº socio</th><th>Se la llevó</th><th>La devolvió</th></tr></thead><tbody id="historial"></tbody></table></div>
   </div>
+
+  <div class="card">
+    <p class="section-label">Registro de lo que ha pasado</p>
+    <p class="nota" style="margin:0 0 10px;">Quién se apunta, a quién le llega el turno, quién acepta, pasa el turno, no contesta en 24 horas o se desapunta, quién se la lleva y la devuelve, los cambios de la Junta y los emails enviados. Empieza a apuntarse desde que se instaló; de antes solo están los préstamos.</p>
+    <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+      <input type="search" id="regBuscar" placeholder="Buscar familia o texto" style="flex:1; min-width:200px;">
+      <select id="regTipo">
+        <option value="">Todo</option>
+        <option value="apuntada,desapuntada,quitada,puesto">Lista: se apunta, se desapunta, cambios de puesto</option>
+        <option value="turno,aceptada,pasa_turno,caducada">Turnos: recibe, acepta, pasa, no contesta</option>
+        <option value="entregada,devuelta">Préstamos: se la lleva, la devuelve</option>
+        <option value="fechas">Cambios de fechas</option>
+        <option value="email,email_error">Emails</option>
+      </select>
+    </div>
+    <div style="overflow-x:auto;"><table class="h"><thead><tr><th>Cuándo</th><th>Familia</th><th>Qué pasó</th><th>Quién</th></tr></thead><tbody id="registro"><tr><td colspan="4">Cargando...</td></tr></tbody></table></div>
+  </div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -168,6 +185,7 @@ async function cargar() {
   await cargarCartas();
   pintarAhora();
   pintarLista();
+  if (document.getElementById('registro')) cargarRegistro();
 }
 
 // Horario de recogida y devolución (lo cambia la Junta aquí: mochila_config)
@@ -277,6 +295,8 @@ function pintarAhora() {
     const fin = new Date(new Date(turno.notificado_en).getTime() + 24 * 3600 * 1000);
     sig = `<h3>Siguiente: ${esc(nombreFamilia(turno))}</h3>
       <p>Tiene el turno desde el ${fechaHora(turno.notificado_en)} y hasta el ${fechaHora(fin)} para aceptarla en la web; si no, sale de la lista y el turno pasa a la siguiente familia.</p>
+      <div class="acciones solo-super" style="margin:4px 0 8px;"><button type="button" class="btn btn-outline" id="pasarTurnoBtn">Pasar el turno a la siguiente familia</button>
+        <span class="nota">Como si la familia pulsara «Esperar una semana más»: sigue en la lista y el turno pasa a la siguiente que no lo haya pasado ya esta semana, que recibe el email. Si no queda nadie, esta semana no se la lleva nadie.</span></div>
       ${turno.fecha_entrega ? `<p>Entrega el ${viernes(turno.fecha_entrega)} ${tramoDia(turno.fecha_entrega, 'recogida')}; devolución el ${viernes(turno.fecha_devolucion_prevista)} ${tramoDia(turno.fecha_devolucion_prevista, 'devolucion')}.</p>` : ''}`;
   } else if (turno) {
     sig = `<h3>Siguiente: ${esc(nombreFamilia(turno))}</h3>
@@ -372,6 +392,18 @@ function pintarAhora() {
       } catch (er) { err(er); e.target.disabled = false; }
     });
   }));
+  if (turno && turno.estado === 'asignada') {
+    const pb = document.getElementById('pasarTurnoBtn');
+    pb.addEventListener('click', async () => {
+      if (!confirm(`¿Pasar el turno de ${nombreFamilia(turno)} a la siguiente familia? ${nombreFamilia(turno)} sigue en la lista.`)) return;
+      pb.disabled = true;
+      try {
+        const r = await mochilaNetlify('mochila-admin-pasar', {});
+        await cargar();
+        if (!r.avisada) setTimeout(() => alert('No queda ninguna familia que pueda recibir el turno de esta semana: esta semana no se la lleva nadie.'), 50);
+      } catch (e) { err(e); pb.disabled = false; }
+    });
+  }
   if (turno) accion('entregarBtn', '¿Confirmas que ' + nombreFamilia(turno) + ' se lleva hoy la mochila?', () => rpc('mochila_admin_entregada'));
   // Escribir a la familia que la tiene o que la ha aceptado (con vista previa)
   caja.querySelectorAll('.emailFamiliaBtn').forEach(b => b.addEventListener('click', () => {
@@ -536,6 +568,25 @@ document.getElementById('jGuardar').addEventListener('click', async () => {
   msg.className = 'msg-ok'; msg.textContent = 'Juego añadido ✓'; msg.hidden = false;
   cargarJuegos();
 });
+
+// Registro de todo lo que pasa en la Mochila (migracion-mochila-registro.sql)
+let REG = [];
+async function cargarRegistro() {
+  const { data, error } = await sb.from('mochila_registro').select('*').order('creado_en', { ascending: false }).limit(1000);
+  if (error) { document.getElementById('registro').innerHTML = '<tr><td colspan="4" class="msg-error">No se pudo cargar. ¿Has ejecutado supabase/pendientes/migracion-mochila-registro.sql?</td></tr>'; return; }
+  REG = data || [];
+  pintarRegistro();
+}
+function pintarRegistro() {
+  const q = document.getElementById('regBuscar').value.trim().toLowerCase();
+  const tipos = document.getElementById('regTipo').value.split(',').filter(Boolean);
+  const filas = REG.filter(x => (!tipos.length || tipos.includes(x.accion)) && (!q || (x.familia + ' ' + (x.detalle || '')).toLowerCase().includes(q)));
+  const quien = (v) => v === 'familia' ? 'La familia' : v === 'automatico' ? 'Automático' : v && v.startsWith('junta') ? 'Junta' + (v.slice(6).trim() ? ': ' + v.slice(6).trim() : '') : (v || '');
+  document.getElementById('registro').innerHTML = filas.length ? filas.map(x => `<tr${x.accion === 'email_error' || x.accion === 'caducada' ? ' style="color:#B3261E;"' : ''}><td style="white-space:nowrap;">${fechaHora(x.creado_en)}</td><td>${esc(x.familia)}</td><td>${esc(x.detalle || x.accion)}</td><td>${esc(quien(x.quien))}</td></tr>`).join('')
+    : '<tr><td colspan="4">No hay nada con ese filtro.</td></tr>';
+}
+document.getElementById('regBuscar').addEventListener('input', pintarRegistro);
+document.getElementById('regTipo').addEventListener('change', pintarRegistro);
 
 async function cargarHistorial() {
   const { data } = await sb.from('mochila_historial').select('*').order('fecha_devolucion', { ascending: false }).limit(50);

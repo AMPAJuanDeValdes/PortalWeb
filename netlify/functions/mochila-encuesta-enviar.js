@@ -5,6 +5,7 @@
 //   → { ok, enviada, a: [emails] }
 
 const { createClient } = require('@supabase/supabase-js');
+const { registrarEmailMochila } = require('./_lib/mochila');
 const { enviarEmail, plantillaMochilaEncuesta } = require('./_lib/email');
 
 const json = (statusCode, obj) => ({ statusCode, body: JSON.stringify(obj) });
@@ -39,7 +40,9 @@ exports.handler = async (event) => {
   try {
     const pl = plantillaMochilaEncuesta({ nombre: destinos.length === 1 ? destinos[0].nombre : '', url });
     await enviarEmail({ to: destinos.map(d => d.email).join(', '), subject: pl.subject, text: pl.text });
+    await registrarEmailMochila(sb, { socioId: enc.socio_id || null, familia: enc.socio_id ? null : enc.nombre_familia, asunto: pl.subject, a: destinos.map(d => d.email).join(', '), quien: 'junta' });
   } catch (e) {
+    await registrarEmailMochila(sb, { socioId: enc.socio_id || null, familia: enc.socio_id ? null : enc.nombre_familia, asunto: 'Encuesta de la Mochila', a: destinos.map(d => d.email).join(', '), error: e.message || String(e), quien: 'junta' });
     return json(200, { ok: true, enviada: false, error: 'No se pudo enviar el email: ' + (e.message || e) });
   }
   await sb.from('mochila_encuestas').update({ enviada_en: new Date().toISOString() }).eq('id', enc.id);
