@@ -1283,7 +1283,7 @@ async function renderInscritos(panel, ev) {
       else { nombre = i.nombre_contacto; }
     }
     const gratis = i.tipo_miembro === 'publico' && !i.actividad_id && esGratis(i);
-    const debePagar = pagan && !gratis && (i.tipo_miembro === 'invitado' || (i.tipo_miembro === 'publico' && !i.actividad_id));
+    const debePagar = pagan && !gratis && !i.gratis_junta && (i.tipo_miembro === 'invitado' || (i.tipo_miembro === 'publico' && !i.actividad_id));
     const comp = (i.comprobantes_pago || [])[0];
     const sinAdulto = ev.alumnos_requieren_adulto && i.tipo_miembro === 'alumno' && !i.actividad_id && !i.es_voluntario
       && !familiasConAdulto.has(i.socio_id) && !(i.responsable_adulto_id && adultosApuntados.has(i.responsable_adulto_id));
@@ -1302,7 +1302,7 @@ async function renderInscritos(panel, ev) {
       ...Object.fromEntries((ev.preguntas_extra || []).map((p, k) => [p.pregunta, (i.respuestas_extra || [])[k] || ''])),
       ...(ev.pregunta_hijos_colegio ? { 'Hijos en el colegio': i.tipo_miembro === 'publico' ? (i.tiene_hijos_colegio === true ? 'Sí' : i.tiene_hijos_colegio === false ? 'No' : '') : 'Socio' } : {}),
       'Notas': notasRecogida(i),
-      'Pago': gratis ? 'Gratis («' + ev.gratis_si.respuesta + '»)' : debePagar ? (comp ? (comp.verificado ? 'Verificado' : 'Justificante por revisar') : 'Sin justificante') : '',
+      'Pago': i.gratis_junta ? 'Gratis (lo apuntó la Junta)' : gratis ? 'Gratis («' + ev.gratis_si.respuesta + '»)' : debePagar ? (comp ? (comp.verificado ? 'Verificado' : 'Justificante por revisar') : 'Sin justificante') : '',
       ...(enCharla ? { 'En la charla': gratis ? (enCharla(i) ? 'Sí' : 'NO APARECE') : '' } : {}),
       'Sorteo': ev.metodo_asignacion === 'sorteo' && !i.es_voluntario && !i.actividad_id ? (i.estado === 'no_ganador' && i.suplente_orden != null ? 'Suplente ' + i.suplente_orden : ({ pendiente: 'Pendiente', ganador: 'Con plaza', no_ganador: 'Sin plaza' }[i.estado] || '')) : '',
       'Nº socio': numeroSocioBonito(i.socios?.numero_socio_completo),
@@ -1367,7 +1367,86 @@ async function renderInscritos(panel, ev) {
       _numero: f['Nº socio'] || '', _apellidos: f['Apellidos'] || '', _nombre: f['Nombre'] || '' })),
       'inscritos-' + ev.titulo.replace(/[^\wáéíóúñÁÉÍÓÚÑ-]+/g, '-') + '.csv', { orden: true });
   });
+  panel.prepend(bloqueApuntarGratis(panel, ev));
   panel.prepend(bloqueApuntarAlumno(panel, ev, data));
+}
+
+/* ---- Superadmin: apuntar gratis a una persona de una familia socia ----
+   P. ej. el hermano o la hermana pequeña que aún no va al colegio. Se apunta
+   como persona no socia de esa familia, pero no paga (gratis_junta).
+   Solo la cuenta principal (lo comprueba también la base de datos). */
+let familiasCache = null;
+function bloqueApuntarGratis(panel, ev) {
+  const caja = document.createElement('div');
+  caja.className = 'apuntar-alumno solo-super';
+  if (ev.sin_inscripcion || ev.usa_concurso_texto) return caja;
+  caja.innerHTML = '<button type="button" class="btn btn-outline abrir">Apuntar gratis a una persona</button>';
+  caja.querySelector('.abrir').addEventListener('click', async () => {
+    caja.innerHTML = `<p class="section-label" style="margin:0 0 8px;">Apuntar gratis a una persona</p>
+      <p class="ayuda" style="margin:0 0 8px;">Por ejemplo, un hermano o una hermana pequeña que todavía no va al colegio. Queda apuntada con su familia y no paga la entrada.</p>
+      <input type="search" class="buscar" placeholder="Familia: nombre, apellidos o nº de socio">
+      <div class="resultados"></div>
+      <div class="datos" hidden>
+        <p class="familia-elegida" style="margin:10px 0 6px;"></p>
+        <div class="field"><label>Nombre *</label><input type="text" class="gNombre"></div>
+        <div class="field"><label>Apellidos *</label><input type="text" class="gApellidos"></div>
+        <div class="field"><label>Edad</label><input type="number" class="gEdad" min="0" max="120" style="max-width:120px;"></div>
+        ${ev.pide_alergias ? '<label class="chk"><input type="checkbox" class="alergia"> Tiene alergias</label><input type="text" class="alergiaTxt" placeholder="¿Cuáles?" hidden>' : ''}
+        <button type="button" class="btn btn-primary gApuntar" style="margin-top:8px;">Apuntar gratis</button>
+      </div>
+      <p class="msg-error" hidden></p>
+      <button type="button" class="linklike cerrar">Cerrar</button>`;
+    const msg = caja.querySelector('.msg-error'), res = caja.querySelector('.resultados'), buscar = caja.querySelector('.buscar'), datos = caja.querySelector('.datos');
+    const alergia = caja.querySelector('.alergia'), alergiaTxt = caja.querySelector('.alergiaTxt');
+    if (alergia) alergia.addEventListener('change', () => { alergiaTxt.hidden = !alergia.checked; });
+    caja.querySelector('.cerrar').addEventListener('click', () => renderInscritos(panel, ev));
+    if (!familiasCache) {
+      res.innerHTML = '<p class="loading">Cargando familias...</p>';
+      familiasCache = await todasLasFilas(() => sb.from('socios')
+        .select('id, numero_socio_completo, adultos(nombre, apellidos), alumnos(nombre, apellidos)')
+        .eq('estado', 'activa').order('numero_socio_completo'));
+    }
+    let familia = null;
+    const nombreFam = (f) => [...(f.adultos || []), ...(f.alumnos || [])].map(x => `${x.nombre} ${x.apellidos || ''}`.trim()).join(', ');
+    const pintar = () => {
+      const q = buscar.value.trim().toLowerCase();
+      if (q.length < 2) { res.innerHTML = '<p class="empty-hint">Escribe al menos 2 letras.</p>'; return; }
+      const lista = familiasCache.filter(f => (nombreFam(f) + ' ' + numeroSocioBonito(f.numero_socio_completo) + ' ' + (f.numero_socio_completo || '')).toLowerCase().includes(q)).slice(0, 15);
+      res.innerHTML = lista.length ? lista.map(f => `<div class="res-fila"><span><b>Socio nº ${esc(numeroSocioBonito(f.numero_socio_completo))}</b><small>${esc(nombreFam(f))}</small></span>
+          <button type="button" class="btn btn-outline" data-id="${f.id}">Elegir</button></div>`).join('') : '<p class="empty-hint">No hay ninguna familia activa con eso.</p>';
+    };
+    buscar.addEventListener('input', () => { familia = null; datos.hidden = true; pintar(); });
+    res.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-id]'); if (!b) return;
+      familia = familiasCache.find(f => f.id === b.dataset.id);
+      caja.querySelector('.familia-elegida').innerHTML = `Familia: <b>Socio nº ${esc(numeroSocioBonito(familia.numero_socio_completo))}</b> (${esc(nombreFam(familia))})`;
+      res.innerHTML = ''; datos.hidden = false;
+      caja.querySelector('.gNombre').focus();
+    });
+    caja.querySelector('.gApuntar').addEventListener('click', async (e) => {
+      msg.hidden = true;
+      const nombre = caja.querySelector('.gNombre').value.trim(), apellidos = caja.querySelector('.gApellidos').value.trim();
+      const edadTxt = caja.querySelector('.gEdad').value.trim();
+      if (!familia) { msg.textContent = 'Elige la familia.'; msg.hidden = false; return; }
+      if (!nombre || !apellidos) { msg.textContent = 'Pon el nombre y los apellidos.'; msg.hidden = false; return; }
+      if (alergia && alergia.checked && !alergiaTxt.value.trim()) { msg.textContent = 'Escribe qué alergias tiene.'; msg.hidden = false; return; }
+      if (!confirm(`¿Apuntar gratis a ${nombre} ${apellidos} a «${ev.titulo}» con la familia nº ${numeroSocioBonito(familia.numero_socio_completo)}?`)) return;
+      e.target.disabled = true;
+      const fila = { evento_id: ev.id, socio_id: familia.id, tipo_miembro: 'invitado', nombre_invitado: nombre, apellidos_invitado: apellidos, gratis_junta: true };
+      if (edadTxt !== '') fila.edad = parseInt(edadTxt, 10);
+      if (ev.pide_alergias) { fila.tiene_alergias = !!(alergia && alergia.checked); fila.alergias = fila.tiene_alergias ? alergiaTxt.value.trim() : null; }
+      const { error } = await sb.from('evento_inscripciones').insert(fila);
+      if (error) {
+        e.target.disabled = false;
+        msg.textContent = 'No se pudo apuntar: ' + (/gratis_junta/.test(error.message) ? 'falta ejecutar supabase/pendientes/migracion-eventos-gratis-junta.sql.' : error.message.replace(/^.*?ERROR:\s*/, ''));
+        msg.hidden = false; return;
+      }
+      renderInscritos(panel, ev);
+    });
+    pintar();
+    buscar.focus();
+  });
+  return caja;
 }
 
 /* ---- La Junta apunta a un alumno/a socio (cuentas activas) ----

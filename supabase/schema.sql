@@ -8921,3 +8921,28 @@ $$;
 revoke all on function mochila_admin_pasar_turno() from public, anon;
 grant execute on function mochila_admin_pasar_turno() to authenticated;
 
+
+-- ============================================================
+-- Eventos: la cuenta principal (superadmin) apunta gratis a una persona
+-- (p. ej. el hermano pequeño de una familia socia que aún no va al colegio):
+-- se apunta como persona no socia de esa familia, pero no paga.
+alter table evento_inscripciones add column if not exists gratis_junta boolean not null default false;
+
+-- Solo la cuenta principal puede poner o quitar «gratis»
+create or replace function proteger_gratis_junta() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null or es_admin_principal() then return new; end if;   -- servidor o superadmin
+  if tg_op = 'INSERT' and new.gratis_junta then
+    raise exception 'Solo la cuenta principal puede apuntar gratis.';
+  end if;
+  if tg_op = 'UPDATE' and new.gratis_junta is distinct from old.gratis_junta then
+    raise exception 'Solo la cuenta principal puede apuntar gratis.';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists evento_inscripciones_gratis_junta on evento_inscripciones;
+create trigger evento_inscripciones_gratis_junta before insert or update on evento_inscripciones
+  for each row execute function proteger_gratis_junta();
+

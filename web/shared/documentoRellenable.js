@@ -237,7 +237,11 @@ function abrirPadFirma(onFirmar) {
       </div>
     </div>
   `;
-  document.body.appendChild(modal);
+  // Si el documento está dentro de una ventana abierta (la ficha del evento en la cartelera
+  // es un <dialog> modal), la firma va dentro de esa ventana: si fuera al <body>, quedaría
+  // detrás y no se podría tocar.
+  const dialogos = [...document.querySelectorAll('dialog[open]')];
+  (dialogos[dialogos.length - 1] || document.body).appendChild(modal);
 
   const canvas = modal.querySelector('.firmaCanvas');
   const ctx = canvas.getContext('2d');

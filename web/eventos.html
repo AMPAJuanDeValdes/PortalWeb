@@ -826,7 +826,7 @@ function bloqueInvitados(evento, ins, gate, card, plazasLibres) {
     const comp = (i.comprobantes_pago || [])[0];
     const fila = document.createElement('div');
     fila.className = 'miembro';
-    fila.innerHTML = `<div class="miembro-fila"><span class="nombre">${esc(i.nombre_invitado)} ${esc(i.apellidos_invitado || '')}<span class="detalle">${esc([i.edad != null ? i.edad + ' años' : '', detalleInscripcion(i, evento), precio ? (comp ? (comp.verificado ? 'Pago comprobado' : 'Justificante enviado') : 'Falta el justificante') : ''].filter(Boolean).join('. '))}</span></span><span class="accion"></span></div>`;
+    fila.innerHTML = `<div class="miembro-fila"><span class="nombre">${esc(i.nombre_invitado)} ${esc(i.apellidos_invitado || '')}<span class="detalle">${esc([i.edad != null ? i.edad + ' años' : '', detalleInscripcion(i, evento), i.gratis_junta ? 'Gratis' : precio ? (comp ? (comp.verificado ? 'Pago comprobado' : 'Justificante enviado') : 'Falta el justificante') : ''].filter(Boolean).join('. '))}</span></span><span class="accion"></span></div>`;
     if (gate.abierta) {
       const q = document.createElement('button'); q.className = 'btn-danger-link'; q.textContent = 'Quitar';
       q.addEventListener('click', async () => {
