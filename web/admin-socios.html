@@ -138,7 +138,9 @@
           </select>
         </div>
         <button type="button" class="btn btn-outline" id="exportBtn">Exportar CSV</button>
+        <button type="button" class="btn btn-outline" id="emailsBtn">Emails de socios activos (de 100 en 100)</button>
       </div>
+      <div id="emailsPanel" hidden style="margin:0 0 14px; padding:14px; border:1px solid var(--line); border-radius:12px; background:#fff;"></div>
       <p class="sub" id="contador" style="font-size:14px; color:var(--ink-soft); margin:0 0 6px;"></p>
       <div>
         <table class="tabla-socios">
@@ -441,6 +443,37 @@ document.getElementById('exportBtn').addEventListener('click', () => {
   });
   if (!filas.length) { alert('No hay cuentas que exportar con este filtro.'); return; }
   descargarCSV(filas, 'socios-ampa.csv', { orden: true });
+});
+
+// Emails de todos los adultos de las cuentas activas, sin repetir, en grupos de 100
+// (para pegarlos en el campo CCO de un email)
+document.getElementById('emailsBtn').addEventListener('click', () => {
+  const panel = document.getElementById('emailsPanel');
+  if (!panel.hidden) { panel.hidden = true; return; }
+  const vistos = new Set(), emails = [];
+  SOCIOS.filter(s => s.estado === 'activa')
+    .sort((a, b) => String(a.numero_socio_completo || 'zzz').localeCompare(String(b.numero_socio_completo || 'zzz')))
+    .forEach(s => (s.adultos || []).forEach(a => {
+      const e = String(a.email || '').trim().toLowerCase();
+      if (e && !vistos.has(e)) { vistos.add(e); emails.push(e); }
+    }));
+  const grupos = [];
+  for (let i = 0; i < emails.length; i += 100) grupos.push(emails.slice(i, i + 100));
+  panel.hidden = false;
+  panel.innerHTML = `<p style="margin:0 0 10px;"><b>${emails.length}</b> emails de adultos de cuentas activas, sin repetir, en <b>${grupos.length}</b> grupo${grupos.length === 1 ? '' : 's'} de 100 como máximo.</p>` +
+    grupos.map((g, k) => `<div style="margin-bottom:12px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+        <b>Grupo ${k + 1} (${g.length})</b>
+        <span><button type="button" class="btn btn-outline" data-copiar="${k}">Copiar</button> <span class="copiado" data-k="${k}" style="color:var(--green, #1E7A46);"></span></span>
+      </div>
+      <textarea readonly rows="3" style="width:100%; margin-top:6px; font-size:13px;">${esc(g.join(', '))}</textarea></div>`).join('');
+  panel.querySelectorAll('[data-copiar]').forEach(b => b.addEventListener('click', async () => {
+    const k = +b.dataset.copiar, txt = grupos[k].join(', ');
+    const aviso = panel.querySelector(`.copiado[data-k="${k}"]`);
+    try { await navigator.clipboard.writeText(txt); }
+    catch { const ta = b.closest('div').parentElement.querySelector('textarea'); ta.select(); document.execCommand('copy'); }
+    aviso.textContent = 'Copiado ✓';
+  }));
 });
 
 /* ---------------- Ficha completa y editable ---------------- */
