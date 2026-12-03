@@ -1288,7 +1288,7 @@ async function renderInscritos(panel, ev) {
     const sinAdulto = ev.alumnos_requieren_adulto && i.tipo_miembro === 'alumno' && !i.actividad_id && !i.es_voluntario
       && !familiasConAdulto.has(i.socio_id) && !(i.responsable_adulto_id && adultosApuntados.has(i.responsable_adulto_id));
     // Responsable: de los alumnos/as socios, el de su familia; de los externos, quien los apuntó
-    const resp = i.tipo_miembro === 'alumno' && !i.es_voluntario ? responsableAlumno(i, data, adultosFam)
+    const resp = (i.tipo_miembro === 'alumno' || (i.tipo_miembro === 'invitado' && i.responsable_adulto_id)) && !i.es_voluntario ? responsableAlumno(i, data, adultosFam)
       : i.tipo_miembro === 'publico' && i.alumno_nombre ? { nombre: i.nombre_contacto || '', movil: i.telefono_contacto || '', email: i.email_contacto || '' }
       : { nombre: nombreRecoge(i) || i.responsable_nombre || '', movil: i.recoge_otra ? (i.recoge_movil || '') : '', email: '' };
     return {
@@ -1367,7 +1367,7 @@ async function renderInscritos(panel, ev) {
       _numero: f['Nº socio'] || '', _apellidos: f['Apellidos'] || '', _nombre: f['Nombre'] || '' })),
       'inscritos-' + ev.titulo.replace(/[^\wáéíóúñÁÉÍÓÚÑ-]+/g, '-') + '.csv', { orden: true });
   });
-  panel.prepend(bloqueApuntarGratis(panel, ev));
+  panel.prepend(bloqueApuntarGratis(panel, ev, data));
   panel.prepend(bloqueApuntarAlumno(panel, ev, data));
 }
 
@@ -1376,7 +1376,7 @@ async function renderInscritos(panel, ev) {
    como persona no socia de esa familia, pero no paga (gratis_junta).
    Solo la cuenta principal (lo comprueba también la base de datos). */
 let familiasCache = null;
-function bloqueApuntarGratis(panel, ev) {
+function bloqueApuntarGratis(panel, ev, inscritos) {
   const caja = document.createElement('div');
   caja.className = 'apuntar-alumno solo-super';
   if (ev.sin_inscripcion || ev.usa_concurso_texto) return caja;
@@ -1391,6 +1391,10 @@ function bloqueApuntarGratis(panel, ev) {
         <div class="field"><label>Nombre *</label><input type="text" class="gNombre"></div>
         <div class="field"><label>Apellidos *</label><input type="text" class="gApellidos"></div>
         <div class="field"><label>Edad</label><input type="number" class="gEdad" min="0" max="120" style="max-width:120px;"></div>
+        <div class="field"><label>Adulto responsable que lo acompaña</label><select class="gResp"></select>
+          <p class="ayuda" style="margin:4px 0 0;">Solo adultos ya apuntados a este evento: de su familia o de otra familia socia.</p></div>
+        <div class="field gOtraCaja" hidden><label>Nº de socio de la otra familia</label><input type="text" class="gOtraNum" inputmode="numeric" placeholder="Por ejemplo: 2027.0300.0042 o 0042" style="max-width:260px;">
+          <div class="gOtraRes" style="margin-top:6px;"></div></div>
         ${ev.pide_alergias ? '<label class="chk"><input type="checkbox" class="alergia"> Tiene alergias</label><input type="text" class="alergiaTxt" placeholder="¿Cuáles?" hidden>' : ''}
         <button type="button" class="btn btn-primary gApuntar" style="margin-top:8px;">Apuntar gratis</button>
       </div>
@@ -1403,7 +1407,7 @@ function bloqueApuntarGratis(panel, ev) {
     if (!familiasCache) {
       res.innerHTML = '<p class="loading">Cargando familias...</p>';
       familiasCache = await todasLasFilas(() => sb.from('socios')
-        .select('id, numero_socio_completo, adultos(nombre, apellidos), alumnos(nombre, apellidos)')
+        .select('id, numero_socio_completo, adultos(id, nombre, apellidos), alumnos(nombre, apellidos)')
         .eq('estado', 'activa').order('numero_socio_completo'));
     }
     let familia = null;
@@ -1421,6 +1425,31 @@ function bloqueApuntarGratis(panel, ev) {
       familia = familiasCache.find(f => f.id === b.dataset.id);
       caja.querySelector('.familia-elegida').innerHTML = `Familia: <b>Socio nº ${esc(numeroSocioBonito(familia.numero_socio_completo))}</b> (${esc(nombreFam(familia))})`;
       res.innerHTML = ''; datos.hidden = false;
+      // Responsable: solo adultos ya apuntados a este evento, de su familia o de otra
+      // familia socia (esta se busca por número de socio)
+      const adultosApuntados = [];
+      (inscritos || []).forEach(i => {
+        if (i.tipo_miembro === 'adulto' && i.adulto_id && i.socio_id && !i.actividad_id && !adultosApuntados.some(a => a.id === i.adulto_id)) {
+          adultosApuntados.push({ id: i.adulto_id, socio_id: i.socio_id, numero: i.socios?.numero_socio_completo || '', nombre: `${i.adultos?.nombre || ''} ${i.adultos?.apellidos || ''}`.trim() });
+        }
+      });
+      const deFamilia = adultosApuntados.filter(a => a.socio_id === familia.id);
+      caja.querySelector('.gResp').innerHTML = '<option value="">Sin adulto responsable</option>' +
+        (deFamilia.length ? `<optgroup label="De su familia (apuntados)">${deFamilia.map(a => `<option value="${a.id}">${esc(a.nombre)}</option>`).join('')}</optgroup>` : '') +
+        '<option value="__otra">Un adulto de otra familia socia (por nº de socio)</option>';
+      caja.querySelector('.gOtraCaja').hidden = true;
+      caja.querySelector('.gOtraNum').value = ''; caja.querySelector('.gOtraRes').innerHTML = '';
+      caja.querySelector('.gResp').onchange = () => { caja.querySelector('.gOtraCaja').hidden = caja.querySelector('.gResp').value !== '__otra'; };
+      caja.querySelector('.gOtraNum').oninput = () => {
+        const q = caja.querySelector('.gOtraNum').value.replace(/\D/g, '');
+        const zona = caja.querySelector('.gOtraRes');
+        if (!q) { zona.innerHTML = ''; return; }
+        const coinciden = adultosApuntados.filter(a => a.socio_id !== familia.id && a.numero &&
+          (q.length === 12 ? a.numero === q : a.numero.endsWith(q.padStart(4, '0'))));
+        zona.innerHTML = coinciden.length
+          ? coinciden.map(a => `<label class="chk" style="display:flex; gap:6px; margin:4px 0;"><input type="radio" name="gOtra" value="${a.id}"> ${esc(a.nombre)} (socio nº ${esc(numeroSocioBonito(a.numero))})</label>`).join('')
+          : '<p class="empty-hint" style="margin:0;">Ningún adulto de esa familia está apuntado a este evento.</p>';
+      };
       caja.querySelector('.gNombre').focus();
     });
     caja.querySelector('.gApuntar').addEventListener('click', async (e) => {
@@ -1429,10 +1458,16 @@ function bloqueApuntarGratis(panel, ev) {
       const edadTxt = caja.querySelector('.gEdad').value.trim();
       if (!familia) { msg.textContent = 'Elige la familia.'; msg.hidden = false; return; }
       if (!nombre || !apellidos) { msg.textContent = 'Pon el nombre y los apellidos.'; msg.hidden = false; return; }
+      let respId = caja.querySelector('.gResp').value;
+      if (respId === '__otra') {
+        const marcado = caja.querySelector('input[name="gOtra"]:checked');
+        if (!marcado) { msg.textContent = 'Busca la otra familia por su nº de socio y marca el adulto.'; msg.hidden = false; return; }
+        respId = marcado.value;
+      }
       if (alergia && alergia.checked && !alergiaTxt.value.trim()) { msg.textContent = 'Escribe qué alergias tiene.'; msg.hidden = false; return; }
       if (!confirm(`¿Apuntar gratis a ${nombre} ${apellidos} a «${ev.titulo}» con la familia nº ${numeroSocioBonito(familia.numero_socio_completo)}?`)) return;
       e.target.disabled = true;
-      const fila = { evento_id: ev.id, socio_id: familia.id, tipo_miembro: 'invitado', nombre_invitado: nombre, apellidos_invitado: apellidos, gratis_junta: true };
+      const fila = { evento_id: ev.id, socio_id: familia.id, tipo_miembro: 'invitado', nombre_invitado: nombre, apellidos_invitado: apellidos, gratis_junta: true, responsable_adulto_id: respId || null };
       if (edadTxt !== '') fila.edad = parseInt(edadTxt, 10);
       if (ev.pide_alergias) { fila.tiene_alergias = !!(alergia && alergia.checked); fila.alergias = fila.tiene_alergias ? alergiaTxt.value.trim() : null; }
       const { error } = await sb.from('evento_inscripciones').insert(fila);
