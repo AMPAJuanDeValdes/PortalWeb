@@ -8946,3 +8946,35 @@ drop trigger if exists evento_inscripciones_gratis_junta on evento_inscripciones
 create trigger evento_inscripciones_gratis_junta before insert or update on evento_inscripciones
   for each row execute function proteger_gratis_junta();
 
+
+-- ============================================================
+-- «Ver la web como esta familia» (solo superadmin): la función de Netlify
+-- vista-familia da un pase de una hora con la identidad de un adulto de la
+-- familia y la marca vista_previa. Con esa marca, la base de datos solo deja
+-- MIRAR: cualquier cambio falla (transacción de solo lectura) y no se pueden
+-- subir ni borrar archivos.
+
+create or replace function public.vista_previa_solo_lectura()
+returns void language plpgsql as $$
+begin
+  if coalesce((nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'vista_previa')::boolean, false) then
+    set transaction read only;
+  end if;
+end;
+$$;
+grant execute on function public.vista_previa_solo_lectura() to anon, authenticated;
+
+-- PostgREST la ejecuta antes de cada petición
+alter role authenticator set pgrst.db_pre_request = 'public.vista_previa_solo_lectura';
+
+-- Archivos (Storage): con la marca no se sube, cambia ni borra nada
+drop policy if exists "vista previa no sube archivos" on storage.objects;
+create policy "vista previa no sube archivos" on storage.objects as restrictive for insert to authenticated
+  with check (coalesce((auth.jwt() ->> 'vista_previa')::boolean, false) = false);
+drop policy if exists "vista previa no cambia archivos" on storage.objects;
+create policy "vista previa no cambia archivos" on storage.objects as restrictive for update to authenticated
+  using (coalesce((auth.jwt() ->> 'vista_previa')::boolean, false) = false);
+drop policy if exists "vista previa no borra archivos" on storage.objects;
+create policy "vista previa no borra archivos" on storage.objects as restrictive for delete to authenticated
+  using (coalesce((auth.jwt() ->> 'vista_previa')::boolean, false) = false);
+

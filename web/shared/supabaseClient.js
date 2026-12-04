@@ -44,7 +44,30 @@ async function urlArchivo(bucket, ruta, segundos = 600) {
   }
 })();
 
-const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+// «Ver la web como esta familia» (ver-como.html, solo superadmin): dentro de su
+// recuadro, la página usa el pase de la familia (guardado en esta pestaña) en
+// vez de la sesión de quien mira. Solo se puede mirar: la base de datos no deja
+// cambiar nada con ese pase y aquí no se llama a ninguna función de Netlify.
+const VISTA_FAMILIA = (function () {
+  try {
+    if (window.top === window) return null;
+    const v = JSON.parse(sessionStorage.getItem('vistaFamilia') || 'null');
+    return v && v.token && v.exp * 1000 > Date.now() ? v : null;
+  } catch (e) { return null; }
+})();
+const sb = VISTA_FAMILIA
+  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      global: { headers: { Authorization: 'Bearer ' + VISTA_FAMILIA.token } },
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'vista-familia' }
+    })
+  : window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+if (VISTA_FAMILIA) {
+  const fetchOriginal = window.fetch.bind(window);
+  window.fetch = (url, opts) => /\/\.netlify\/functions\//.test(String(url && url.url || url))
+    ? Promise.resolve(new Response(JSON.stringify({ error: 'Vista de la familia: aquí solo se puede mirar, no cambiar nada.' }), { status: 403, headers: { 'Content-Type': 'application/json' } }))
+    : fetchOriginal(url, opts);
+  sb.auth.signOut = async () => ({ error: null });
+}
 
 // Horas siempre en 24 horas en todos los campos de hora (shared/hora24.js)
 (function () {
@@ -55,6 +78,7 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 })();
 
 async function getSession() {
+  if (VISTA_FAMILIA) return { access_token: VISTA_FAMILIA.token, user: { id: VISTA_FAMILIA.adulto.id, email: VISTA_FAMILIA.adulto.email || '' } };
   const { data } = await sb.auth.getSession();
   return data.session || null;
 }

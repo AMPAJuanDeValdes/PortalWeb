@@ -516,6 +516,7 @@ function pintarDetalle(s, td) {
       <h3>Estado de la cuenta</h3>
       <div class="acciones" style="margin-top:0;">
         ${s.estado !== 'activa' ? '<button class="btn btn-primary activarBtn">Activar cuenta y enviar bienvenida</button>' : ''}
+        ${s.adultos.length ? `<a class="btn btn-outline solo-super" href="ver-como.html?socio=${s.id}" target="_blank" rel="noopener">Ver la web como esta familia</a>` : ''}
         ${s.estado === 'activa' ? '<button class="btn btn-outline desactivarBtn">Desactivar cuenta</button>' : ''}
         ${s.estado !== 'baja' ? '<button class="btn btn-outline peligro bajaBtn">Dar de baja</button>' : ''}
         ${s.estado !== 'activa' && s.estado !== 'baja' ? '<button class="linklike rechazarAbrirBtn" style="font-size:14px;">Rechazar con motivo…</button>' : ''}

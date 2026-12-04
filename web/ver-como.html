@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#16233A">
+<title>Ver como la familia · Admin AMPA</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="shared/styles.css">
+<style>
+  .barra { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:0 0 14px; }
+  .barra select { max-width:280px; }
+  .modo { display:inline-flex; border:1px solid var(--line); border-radius:999px; overflow:hidden; }
+  .modo button { border:0; background:#fff; padding:8px 16px; font:inherit; cursor:pointer; }
+  .modo button[aria-pressed="true"] { background:var(--navy, #16233A); color:#fff; }
+  .marco { display:flex; justify-content:center; }
+  .marco iframe { border:1px solid var(--line); background:#fff; }
+  .marco.movil iframe { width:390px; height:780px; border-radius:28px; box-shadow:0 0 0 10px #16233A; }
+  .marco.pc iframe { width:100%; height:80vh; border-radius:12px; }
+  .aviso { background:#FFF4D6; border:1px solid #E8C45A; border-radius:12px; padding:10px 14px; margin:0 0 12px; font-size:15px; }
+</style>
+</head>
+<body>
+<div class="wrap" style="max-width:1400px;">
+  <div class="eyebrow">Administración</div>
+  <h1>Ver la web como la familia</h1>
+  <p class="aviso">Ves la web con los datos de esta familia, como si hubiera entrado. Solo se puede mirar: no se guarda ni se envía nada.</p>
+  <div class="barra">
+    <b id="familia"></b>
+    <label>Adulto: <select id="adulto"></select></label>
+    <div class="modo" role="group" aria-label="Tamaño de pantalla">
+      <button type="button" id="bMovil" aria-pressed="true">Móvil</button>
+      <button type="button" id="bPc" aria-pressed="false">PC</button>
+    </div>
+    <button type="button" class="btn btn-outline" id="bInicio">Volver a su Inicio</button>
+  </div>
+  <p class="msg-error" id="err" hidden></p>
+  <div class="marco movil" id="marco"><iframe id="vista" title="La web como la ve la familia"></iframe></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="shared/supabaseClient.js"></script>
+<script src="shared/nav.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const socioId = new URLSearchParams(location.search).get('socio') || '';
+const error = (t) => { $('err').hidden = false; $('err').textContent = t; };
+
+async function pedirPase(adultoId) {
+  const session = await getSession();
+  const r = await fetch('/.netlify/functions/vista-familia', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + session.access_token },
+    body: JSON.stringify({ socioId, adultoId }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'No se pudo abrir la vista (error ' + r.status + ').');
+  return j;
+}
+async function abrir(adultoId) {
+  $('err').hidden = true;
+  try {
+    const j = await pedirPase(adultoId);
+    // El pase va en esta pestaña; solo lo usa la página de dentro del recuadro
+    sessionStorage.setItem('vistaFamilia', JSON.stringify({ token: j.token, exp: j.exp, adulto: j.adulto }));
+    $('adulto').innerHTML = j.adultos.map(a => `<option value="${a.id}"${a.id === j.adulto.id ? ' selected' : ''}>${esc(a.nombre)}</option>`).join('');
+    $('vista').src = 'dashboard.html?vista=' + Date.now();
+  } catch (e) { error(e.message); }
+}
+function modo(m) {
+  $('marco').className = 'marco ' + m;
+  $('bMovil').setAttribute('aria-pressed', m === 'movil');
+  $('bPc').setAttribute('aria-pressed', m === 'pc');
+}
+(async () => {
+  const ctx = await requireAdmin();
+  if (!ctx) return;
+  renderNav('admin-socios', ctx);
+  if (!ctx.esSuperadmin) { error('Solo la cuenta principal (superadmin) puede ver la web como una familia.'); return; }
+  if (!socioId) { error('Falta la familia. Entra desde Socios → ficha de la familia.'); return; }
+  const { data: s } = await sb.from('socios').select('numero_socio_completo').eq('id', socioId).maybeSingle();
+  $('familia').textContent = s ? 'Socio nº ' + numeroSocioBonito(s.numero_socio_completo) : '';
+  $('bMovil').addEventListener('click', () => modo('movil'));
+  $('bPc').addEventListener('click', () => modo('pc'));
+  $('adulto').addEventListener('change', () => abrir($('adulto').value));
+  $('bInicio').addEventListener('click', () => { $('vista').src = 'dashboard.html?vista=' + Date.now(); });
+  await abrir();
+})();
+</script>
+</body>
+</html>
