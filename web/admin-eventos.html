@@ -219,6 +219,8 @@
       <h3 class="subtitulo">Personas no socias</h3>
       <label class="check"><input type="checkbox" id="ePermiteInvitados"> Un socio puede apuntar desde su cuenta a personas no socias (pagan)</label>
       <label class="check"><input type="checkbox" id="eAbiertoNoSocios"> Formulario en la web pública para familias no socias</label>
+      <label class="check"><input type="checkbox" id="ePantallaTrabajadores"> Es la Chocolatada: pantalla de inscripción de trabajadores del Colegio</label>
+      <p class="ayuda" id="ePantallaTrabajadoresAyuda" hidden style="margin:0 0 8px 28px;">Enlace (no aparece en la web; pásalo a los trabajadores): <b id="eEnlaceTrabajadores"></b></p>
       <div id="publicoWrap" hidden style="margin-left:28px;">
         <label class="check"><input type="checkbox" id="ePublicoSoloActividades"> Solo pueden apuntarse a las subactividades, no al evento (Barbacoa)</label>
         <label class="check"><input type="checkbox" id="ePreguntaHijos"> Charla para adultos: preguntar si tienen hijos/as en el colegio y si son socios (los socios entran con su cuenta; los demás dejan solo nombre y teléfono, y se les ofrecen los talleres a la misma hora)</label>
@@ -333,8 +335,10 @@ function actualizarVisibilidad() {
   $('eEdadWrap').hidden = $('eModo').value !== 'edad';
   $('eSorteoOpcionesWrap').hidden = $('eMetodoAsignacion').value !== 'sorteo';
   $('publicoWrap').hidden = !$('eAbiertoNoSocios').checked;
+  $('ePantallaTrabajadoresAyuda').hidden = !$('ePantallaTrabajadores').checked;
+  $('eEnlaceTrabajadores').textContent = location.origin + '/trabajadores.html';
 }
-['eTipoEspecial', 'eTipoElegibilidad', 'eModo', 'eMetodoAsignacion', 'eAbiertoNoSocios']
+['eTipoEspecial', 'eTipoElegibilidad', 'eModo', 'eMetodoAsignacion', 'eAbiertoNoSocios', 'ePantallaTrabajadores']
   .forEach(id => $(id).addEventListener('change', actualizarVisibilidad));
 $('eTodosCursos').addEventListener('click', () => document.querySelectorAll('.evt-curso-cb').forEach(cb => cb.checked = true));
 
@@ -550,6 +554,9 @@ function rellenarFormulario(ev) {
   $('eVoluntariadoExcluye').checked = e.voluntariado_excluye_asistencia;
   $('ePermiteInvitados').checked = e.permite_invitados;
   $('eAbiertoNoSocios').checked = e.abierto_no_socios;
+  $('ePantallaTrabajadores').checked = !!e.pantalla_trabajadores;
+  $('ePantallaTrabajadoresAyuda').hidden = !e.pantalla_trabajadores;
+  $('eEnlaceTrabajadores').textContent = location.origin + '/trabajadores.html';
   $('ePreguntaHijos').checked = !!e.pregunta_hijos_colegio;
   $('eCharlaSoloFamilias').checked = !!e.charla_solo_familias;
   $('eCharlaSoloFamiliasWrap').hidden = !$('ePreguntaHijos').checked;
@@ -615,6 +622,7 @@ function leerFormulario() {
     voluntariado_excluye_asistencia: $('eVoluntariadoExcluye').checked,
     permite_invitados: $('ePermiteInvitados').checked,
     abierto_no_socios: $('eAbiertoNoSocios').checked,
+    pantalla_trabajadores: $('ePantallaTrabajadores').checked,
     pregunta_hijos_colegio: $('eAbiertoNoSocios').checked && $('eTipoElegibilidad').value === 'adultos' && $('ePreguntaHijos').checked,
     charla_solo_familias: $('eAbiertoNoSocios').checked && $('eTipoElegibilidad').value === 'adultos' && $('ePreguntaHijos').checked && $('eCharlaSoloFamilias').checked,
     publico_solo_actividades: $('eAbiertoNoSocios').checked && $('ePublicoSoloActividades').checked,
@@ -1278,17 +1286,19 @@ async function renderInscritos(panel, ev) {
     } else if (i.tipo_miembro === 'invitado') {
       nombre = i.nombre_invitado; apellidos = i.apellidos_invitado || ''; tipo = 'Invitado no socio'; edad = i.edad ?? '';
     } else {
-      tipo = 'Externo';
-      if (i.alumno_nombre) { nombre = i.alumno_nombre; apellidos = i.alumno_apellidos || ''; curso = i.alumno_curso ? `${i.alumno_curso} ${i.alumno_etapa}${i.alumno_aula ? ' ' + i.alumno_aula : ''}` : ''; edad = i.edad ?? ''; }
+      tipo = i.trabajador === 'trabajador' ? 'Trabajador del Colegio' : i.trabajador === 'familiar' ? 'Familiar de trabajador' : 'Externo';
+      if (i.trabajador) { nombre = i.nombre_invitado || i.nombre_contacto; apellidos = i.apellidos_invitado || ''; edad = i.edad ?? ''; }
+      else if (i.alumno_nombre) { nombre = i.alumno_nombre; apellidos = i.alumno_apellidos || ''; curso = i.alumno_curso ? `${i.alumno_curso} ${i.alumno_etapa}${i.alumno_aula ? ' ' + i.alumno_aula : ''}` : ''; edad = i.edad ?? ''; }
       else { nombre = i.nombre_contacto; }
     }
     const gratis = i.tipo_miembro === 'publico' && !i.actividad_id && esGratis(i);
-    const debePagar = pagan && !gratis && !i.gratis_junta && (i.tipo_miembro === 'invitado' || (i.tipo_miembro === 'publico' && !i.actividad_id));
+    const debePagar = pagan && !gratis && !i.gratis_junta && i.trabajador !== 'trabajador' && (i.tipo_miembro === 'invitado' || (i.tipo_miembro === 'publico' && !i.actividad_id));
     const comp = (i.comprobantes_pago || [])[0];
     const sinAdulto = ev.alumnos_requieren_adulto && i.tipo_miembro === 'alumno' && !i.actividad_id && !i.es_voluntario
       && !familiasConAdulto.has(i.socio_id) && !(i.responsable_adulto_id && adultosApuntados.has(i.responsable_adulto_id));
     // Responsable: de los alumnos/as socios, el de su familia; de los externos, quien los apuntó
     const resp = (i.tipo_miembro === 'alumno' || (i.tipo_miembro === 'invitado' && i.responsable_adulto_id)) && !i.es_voluntario ? responsableAlumno(i, data, adultosFam)
+      : i.trabajador === 'familiar' ? { nombre: i.nombre_contacto || '', movil: i.telefono_contacto || '', email: i.email_contacto || '' }
       : i.tipo_miembro === 'publico' && i.alumno_nombre ? { nombre: i.nombre_contacto || '', movil: i.telefono_contacto || '', email: i.email_contacto || '' }
       : { nombre: nombreRecoge(i) || i.responsable_nombre || '', movil: i.recoge_otra ? (i.recoge_movil || '') : '', email: '' };
     return {
@@ -1302,7 +1312,7 @@ async function renderInscritos(panel, ev) {
       ...Object.fromEntries((ev.preguntas_extra || []).map((p, k) => [p.pregunta, (i.respuestas_extra || [])[k] || ''])),
       ...(ev.pregunta_hijos_colegio ? { 'Hijos en el colegio': i.tipo_miembro === 'publico' ? (i.tiene_hijos_colegio === true ? 'Sí' : i.tiene_hijos_colegio === false ? 'No' : '') : 'Socio' } : {}),
       'Notas': notasRecogida(i),
-      'Pago': i.gratis_junta ? 'Gratis (lo apuntó la Junta)' : gratis ? 'Gratis («' + ev.gratis_si.respuesta + '»)' : debePagar ? (comp ? (comp.verificado ? 'Verificado' : 'Justificante por revisar') : 'Sin justificante') : '',
+      'Pago': i.trabajador === 'trabajador' ? 'Gratis (trabajador del Colegio)' : i.gratis_junta ? 'Gratis (lo apuntó la Junta)' : gratis ? 'Gratis («' + ev.gratis_si.respuesta + '»)' : debePagar ? (comp ? (comp.verificado ? 'Verificado' : 'Justificante por revisar') : 'Sin justificante') : '',
       ...(enCharla ? { 'En la charla': gratis ? (enCharla(i) ? 'Sí' : 'NO APARECE') : '' } : {}),
       'Sorteo': ev.metodo_asignacion === 'sorteo' && !i.es_voluntario && !i.actividad_id ? (i.estado === 'no_ganador' && i.suplente_orden != null ? 'Suplente ' + i.suplente_orden : ({ pendiente: 'Pendiente', ganador: 'Con plaza', no_ganador: 'Sin plaza' }[i.estado] || '')) : '',
       'Nº socio': numeroSocioBonito(i.socios?.numero_socio_completo),
@@ -1322,6 +1332,21 @@ async function renderInscritos(panel, ev) {
       ? `<b>${conPlaza}</b> ${pl(conPlaza)} alumno/a-adulto con plaza${ev.aforo_total != null ? ' de ' + ev.aforo_total + ' plazas' : ''} (${parejas.length} apuntada${parejas.length === 1 ? '' : 's'})`
       : `<b>${parejas.length}</b> ${pl(parejas.length)} alumno/a-adulto apuntada${parejas.length === 1 ? '' : 's'}${ev.aforo_total != null ? ' para ' + ev.aforo_total + ' plazas' : ''}`;
   }
+  // Totales por tipo (asistentes): socios, trabajadores del Colegio y no socios
+  const asis = filas.filter(f => f['Apartado'] === 'Asistente');
+  const cuantos = (fn) => asis.filter(f => fn(f._ins)).length;
+  const nSocios = cuantos(i => i.tipo_miembro === 'adulto' || i.tipo_miembro === 'alumno');
+  const nInvSocios = cuantos(i => i.tipo_miembro === 'invitado');
+  const nTrab = cuantos(i => i.trabajador === 'trabajador');
+  const nFamTrab = cuantos(i => i.trabajador === 'familiar');
+  const nExternos = cuantos(i => i.tipo_miembro === 'publico' && !i.trabajador);
+  const totalesTipo = [
+    `Socios: <b>${nSocios}</b>`,
+    nInvSocios ? `Invitados de socios: <b>${nInvSocios}</b>` : '',
+    (nTrab || ev.pantalla_trabajadores) ? `Trabajadores del Colegio: <b>${nTrab}</b>` : '',
+    (nFamTrab || ev.pantalla_trabajadores) ? `Familiares de trabajadores: <b>${nFamTrab}</b>` : '',
+    nExternos ? `No socios: <b>${nExternos}</b>` : ''
+  ].filter(Boolean).join(' · ');
   const columnas = Object.keys(filas[0]).filter(c => !c.startsWith('_') && filas.some(f => f[c] !== '' && f[c] != null));
   const orden = ['Asistente', ...new Set(filas.map(f => f['Apartado']).filter(a => a !== 'Asistente' && a !== 'Voluntario')), 'Voluntario'];
   filas.sort((a, b) => orden.indexOf(a['Apartado']) - orden.indexOf(b['Apartado']));
@@ -1329,6 +1354,7 @@ async function renderInscritos(panel, ev) {
   panel.innerHTML = `
     <div style="display:flex; flex-wrap:wrap; gap:10px 20px; align-items:center; justify-content:space-between;">
       <p style="margin:0;">${resumenAsistentes}${voluntarios ? `, <b>${voluntarios}</b> voluntario${voluntarios === 1 ? '' : 's'}` : ''}</p>
+      ${ev.requiere_pareja_adulto_alumno ? '' : `<p style="margin:0;">${totalesTipo}</p>`}
       <button type="button" class="btn btn-outline csvBtn">Descargar listado (CSV)</button>
     </div>
     ${filas.some(f => f._sinAdulto) ? '<p class="aviso">Hay alumnos sin ningún adulto encargado (marcados en amarillo).</p>' : ''}

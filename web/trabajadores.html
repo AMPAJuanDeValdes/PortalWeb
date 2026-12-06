@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#16233A">
+<title>Trabajadores del Colegio · AMPA Juan de Valdés</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="shared/styles.css">
+<style>
+  .evento-fecha{ font-size:15px; color:var(--ink-soft); margin:0 0 4px; font-weight:700; }
+  .form-publico{ display:grid; gap:14px; margin-top:16px; }
+  .form-publico h3{ font-size:18px; margin:6px 0 0; }
+  .dos{ display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  @media (max-width:560px){ .dos{ grid-template-columns:1fr; } }
+  .radios{ display:flex; gap:18px; flex-wrap:wrap; }
+  .radios label, .tick{ font-weight:400; display:flex; gap:8px; align-items:center; margin:0; }
+  .familiar{ border:1px solid var(--line); border-radius:12px; padding:12px 14px; display:grid; gap:10px; }
+  .familiar-cab{ display:flex; justify-content:space-between; align-items:center; }
+  /* Invitación: sobria, con un toque navideño discreto */
+  body{ background:#FAF7F2; }
+  .invitacion{ position:relative; margin-top:28px; padding:30px 28px 26px; background:#fff;
+    border:1px solid #E9E1D3; border-radius:var(--radius-card, 18px); box-shadow:0 1px 0 #E9E1D3; overflow:hidden; }
+  .invitacion::after{ content:''; position:absolute; left:0; right:0; top:0; height:5px;
+    background:linear-gradient(90deg, #9E2A2B 0 33%, #E9C46A 33% 66%, #2F6B4F 66% 100%); }
+  .invitacion .quien{ margin:0 0 4px; font-weight:700; color:#9E2A2B; letter-spacing:.01em; padding-right:90px; }
+  .invitacion h1{ margin:0 0 6px; color:var(--ink, #16233A); padding-right:90px; }
+  .invitacion .evento-fecha{ color:#5B6472; }
+  .invitacion p{ position:relative; max-width:60ch; }
+  .invitacion .taza{ position:absolute; right:22px; top:24px; width:78px; height:auto; }
+  @media (max-width:560px){ .invitacion{ padding:26px 20px 22px; } .invitacion .taza{ width:56px; right:16px; } .invitacion .quien, .invitacion h1{ padding-right:64px; } }
+  .card{ background:#fff; }
+</style>
+</head>
+<body>
+<!-- Pantalla oculta: no hay enlaces a ella en la web; se llega con su enlace directo -->
+<header class="pub-head">
+  <span class="pub-marca"><img src="assets/logo-ampa-transparente.png" alt=""><span><b>AMPA</b><small>Colegio Juan de Valdés</small></span></span>
+  <img class="pub-colegio" src="assets/logo-colegio.png" alt="Colegio Juan de Valdés">
+</header>
+
+<div class="wrap">
+  <p id="loadingMsg" class="loading" style="margin-top:28px;">Cargando...</p>
+  <div id="contenido"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="shared/supabaseClient.js"></script>
+<script src="shared/datos-ampa.js"></script>
+<script src="shared/evento-info.js"></script>
+<script>
+const esc = (t) => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const euros = (n) => Number(n).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
+const fechaLarga = (f, fin) => f ? new Date(f).toLocaleDateString('es-ES', { dateStyle: 'full' }) + ', ' + horarioEvento({ fecha: f, fecha_fin: fin }) : 'Fecha por confirmar';
+const textoError = (e) => ((e && e.message) || String(e)).replace(/^.*?ERROR:\s*/, '');
+const nuevoId = () => (crypto.randomUUID ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)));
+const caja = document.getElementById('contenido');
+
+// Pregunta de alergias (igual que en el resto de inscripciones)
+const htmlAlergias = (id, quien) => `<div><span style="font-weight:700;">¿${quien} alguna alergia o intolerancia?</span>
+  <div class="radios" style="margin-top:6px;"><label><input type="radio" name="${id}" value="no"> No</label><label><input type="radio" name="${id}" value="si"> Sí</label></div>
+  <input type="text" class="alergiasTxt" data-para="${id}" placeholder="¿Cuáles?" hidden style="margin-top:8px;"></div>`;
+
+(async () => {
+  // El evento con la pantalla de trabajadores (la Chocolatada); si hubiera varios, el próximo
+  const { data: evs, error: errEv } = await sb.from('eventos').select('*').eq('activo', true).eq('pantalla_trabajadores', true).order('fecha', { ascending: true });
+  document.getElementById('loadingMsg').remove();
+  const ahora = Date.now();
+  const ev = (evs || []).find(e => !e.fecha || new Date(e.fecha).getTime() > ahora);
+  if (errEv || !ev) { caja.innerHTML = '<p class="empty-hint" style="margin-top:28px;">Ahora mismo no hay ninguna inscripción abierta para trabajadores del Colegio.</p>'; return; }
+  const precio = Number(ev.precio_invitado) || 0;
+
+  caja.innerHTML = `<header class="invitacion">
+      <svg class="taza" viewBox="0 0 80 80" aria-hidden="true" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M30 10c-4 5 4 8 0 14M42 8c-4 5 4 8 0 14M54 10c-4 5 4 8 0 14" stroke="#C9A24A" stroke-width="2.5"/><path d="M16 32h48v18c0 12-10 20-24 20S16 62 16 50V32z" fill="#9E2A2B"/><path d="M64 38h4a8 8 0 0 1 0 16h-5" stroke="#9E2A2B" stroke-width="4"/><path d="M22 40h36" stroke="#F3D9A4" stroke-width="2.5"/><path d="M10 74h60" stroke="#2F6B4F" stroke-width="3"/></svg>
+      <p class="quien">Estáis invitados a la</p>
+      <h1>Chocolatada de Fin de Año del AMPA</h1>
+      <p class="evento-fecha">${esc(fechaLarga(ev.fecha, ev.fecha_fin))}${ev.lugar ? ' · ' + esc(ev.lugar) : ''}</p>
+      <p>Queremos invitar a todos los trabajadores y trabajadoras del Colegio a compartir un chocolate calentito con churros y roscón, y a disfrutar de una obra de teatro para toda la familia.</p>
+      <p style="margin-bottom:0;">Tienes que apuntarte aquí abajo y puedes invitar a cualquier persona de tu familia que te acompañe, cada familiar paga ${euros(precio)} como el resto de invitados.</p>
+    </header>
+    <div class="card"><div class="form-publico">
+      <h3>Tus datos</h3>
+      <div class="field"><label for="tNombre">Nombre y apellidos completos *</label><input type="text" id="tNombre" autocomplete="name"></div>
+      <div class="dos">
+        <div class="field"><label for="tEmail">Email *</label><input type="email" id="tEmail" autocomplete="email"></div>
+        <div class="field"><label for="tTel">Teléfono (opcional)</label><input type="tel" id="tTel" autocomplete="tel"></div>
+      </div>
+      ${ev.pide_alergias ? htmlAlergias('alT', 'Tienes') : ''}
+      <label class="tick"><input type="checkbox" id="tSoy"> Soy trabajador o trabajadora del Colegio Juan de Valdés</label>
+
+      <h3>Familiares que invitas</h3>
+      <p class="ayuda" style="margin:0;">${precio ? `Cada familiar paga ${euros(precio)}, como el resto de invitados.` : ''} Si no invitas a nadie, deja este apartado vacío.</p>
+      <div id="familiares" style="display:grid; gap:12px;"></div>
+      <div><button type="button" class="btn btn-outline" id="masFamiliar">Añadir un familiar</button></div>
+
+      <div id="bloquePago" hidden>
+        <h3>Pago de los familiares: <span id="importe"></span></h3>
+        <p class="ayuda" id="importeAyuda" style="margin:0 0 8px;"></p>
+        <div class="datos-pago">
+          <div><span>IBAN</span><b class="iban">${AMPA_IBAN}</b></div>
+          <div><span>Titular</span><b>${esc(AMPA_TITULAR_CUENTA)}</b></div>
+          <div><span>Concepto</span><b>${esc(ev.titulo)} + tu nombre</b></div>
+        </div>
+        <div class="field" style="margin-top:10px;"><label for="tJustif">Justificante de la transferencia *</label><input type="file" id="tJustif" accept="image/*,.pdf"></div>
+      </div>
+
+      <button type="button" class="btn btn-primary" id="enviar">Confirmar inscripción</button>
+      <p class="msg-error" id="err" hidden></p>
+    </div></div>`;
+
+  const lista = document.getElementById('familiares');
+  const error = (t) => { const e = document.getElementById('err'); e.hidden = false; e.textContent = t; };
+  // Mostrar el «¿Cuáles?» al marcar «Sí»
+  caja.addEventListener('change', (e) => {
+    if (e.target.type === 'radio' && e.target.name) {
+      const t = caja.querySelector(`.alergiasTxt[data-para="${e.target.name}"]`);
+      if (t) t.hidden = e.target.value !== 'si';
+    }
+  });
+  const repasarPago = () => {
+    const n = lista.children.length;
+    lista.querySelectorAll('.familiar').forEach((f, k) => { f.querySelector('.num').textContent = 'Familiar ' + (k + 1); });
+    const bp = document.getElementById('bloquePago');
+    bp.hidden = !(precio && n);
+    if (precio && n) {
+      document.getElementById('importe').textContent = euros(precio * n);
+      document.getElementById('importeAyuda').textContent = n === 1
+        ? `Haz una transferencia de ${euros(precio)} y sube el justificante.`
+        : `${n} familiares × ${euros(precio)} = ${euros(precio * n)}. Haz una sola transferencia por ${euros(precio * n)} y sube ese justificante.`;
+    }
+  };
+  document.getElementById('masFamiliar').addEventListener('click', () => {
+    const id = 'f' + Math.random().toString(36).slice(2, 8);
+    const d = document.createElement('div');
+    d.className = 'familiar';
+    d.innerHTML = `<div class="familiar-cab"><b class="num"></b><button type="button" class="linklike quitar">Quitar</button></div>
+      <div class="dos"><div class="field"><label>Nombre *</label><input type="text" class="fNombre"></div>
+      <div class="field"><label>Apellidos *</label><input type="text" class="fApellidos"></div></div>
+      <div class="field"><label>Edad *</label><input type="number" class="fEdad" min="0" max="110" style="max-width:140px;"></div>
+      ${ev.pide_alergias ? htmlAlergias(id, 'Tiene') : ''}`;
+    d.dataset.al = id;
+    d.querySelector('.quitar').addEventListener('click', () => { d.remove(); repasarPago(); });
+    lista.appendChild(d);
+    repasarPago();
+    d.querySelector('.fNombre').focus();
+  });
+
+  const leerAlergias = (id) => {
+    const sel = caja.querySelector(`input[name="${id}"]:checked`);
+    if (!sel) return { falta: true };
+    const txt = caja.querySelector(`.alergiasTxt[data-para="${id}"]`).value.trim();
+    return { tiene_alergias: sel.value === 'si', alergias: sel.value === 'si' ? txt : null };
+  };
+
+  document.getElementById('enviar').addEventListener('click', async (e) => {
+    document.getElementById('err').hidden = true;
+    const datos = {
+      nombre: document.getElementById('tNombre').value.trim(),
+      email: document.getElementById('tEmail').value.trim(),
+      telefono: document.getElementById('tTel').value.trim(),
+      soy_trabajador: document.getElementById('tSoy').checked
+    };
+    if (!datos.nombre) return error('Escribe tu nombre y apellidos completos.');
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(datos.email)) return error('Revisa el email.');
+    if (ev.pide_alergias) {
+      const a = leerAlergias('alT');
+      if (a.falta) return error('Indica si tienes alergias.');
+      if (a.tiene_alergias && !a.alergias) return error('Escribe qué alergias tienes.');
+      Object.assign(datos, a);
+    }
+    if (!datos.soy_trabajador) return error('Marca la casilla «Soy trabajador o trabajadora del Colegio Juan de Valdés».');
+    const familiares = [];
+    for (const [k, d] of [...lista.querySelectorAll('.familiar')].entries()) {
+      const f = { nombre: d.querySelector('.fNombre').value.trim(), apellidos: d.querySelector('.fApellidos').value.trim(), edad: d.querySelector('.fEdad').value.trim() };
+      if (!f.nombre || !f.apellidos) return error(`Familiar ${k + 1}: faltan el nombre o los apellidos.`);
+      if (f.edad === '') return error(`Familiar ${k + 1}: escribe la edad.`);
+      if (ev.pide_alergias) {
+        const a = leerAlergias(d.dataset.al);
+        if (a.falta) return error(`Familiar ${k + 1}: indica si tiene alergias.`);
+        if (a.tiene_alergias && !a.alergias) return error(`Familiar ${k + 1}: escribe qué alergias tiene.`);
+        Object.assign(f, a);
+      }
+      familiares.push(f);
+    }
+    const file = precio && familiares.length ? document.getElementById('tJustif').files[0] : null;
+    if (precio && familiares.length && !file) return error(`Sube el justificante de la transferencia de ${euros(precio * familiares.length)}.`);
+
+    const b = e.currentTarget; b.disabled = true; b.textContent = 'Enviando...';
+    const { data: r, error: err } = await sb.rpc('evento_inscribir_trabajador', { p_evento_id: ev.id, p_datos: datos, p_familiares: familiares });
+    if (err) { b.disabled = false; b.textContent = 'Confirmar inscripción'; return error(textoError(err)); }
+    let avisoPago = '';
+    if (file && r && (r.familiares || []).length) {
+      const path = `publico/${Date.now()}-${file.name.replace(/[^a-zA-Z0-9.\-_]/g, '_')}`;
+      const pagoId = nuevoId();
+      const { error: upErr } = await sb.storage.from('comprobantes').upload(path, file);
+      const { error: cpErr } = upErr ? { error: upErr } : await sb.from('comprobantes_pago').insert(r.familiares.map(id => ({
+        tipo: 'invitado_evento', evento_inscripcion_id: id, archivo_url: path, pago_id: pagoId, importe: precio * familiares.length
+      })));
+      avisoPago = (upErr || cpErr) ? ' Quedáis apuntados, pero no se pudo guardar el justificante: escribid al AMPA.' : ' La Junta revisará el justificante.';
+    }
+    caja.querySelector('.card').innerHTML = `<p class="msg-ok">Inscripción recibida${familiares.length ? ` (tú y ${familiares.length} familiar${familiares.length === 1 ? '' : 'es'})` : ''}.${avisoPago}</p>`;
+  });
+})();
+</script>
+</body>
+</html>

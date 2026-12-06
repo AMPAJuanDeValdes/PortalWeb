@@ -8978,3 +8978,252 @@ drop policy if exists "vista previa no borra archivos" on storage.objects;
 create policy "vista previa no borra archivos" on storage.objects as restrictive for delete to authenticated
   using (coalesce((auth.jwt() ->> 'vista_previa')::boolean, false) = false);
 
+
+-- ============================================================
+-- Chocolatada: pantalla oculta para los trabajadores del Colegio (trabajadores.html,
+-- a la que solo se llega con el enlace). El trabajador o trabajadora se apunta gratis
+-- con nombre y apellidos, email (obligatorio) y teléfono (opcional), y puede invitar
+-- a familiares, que pagan el precio de invitado (transferencia y justificante).
+-- Se apuntan con las mismas fechas que los socios y cuentan para el aforo.
+
+-- El evento que usa la pantalla (casilla en el evento)
+alter table eventos add column if not exists pantalla_trabajadores boolean not null default false;
+
+-- 'trabajador' = el trabajador o trabajadora; 'familiar' = familiar que invita
+alter table evento_inscripciones add column if not exists trabajador text;
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'evento_inscripciones_trabajador_check') then
+    alter table evento_inscripciones add constraint evento_inscripciones_trabajador_check
+      check (trabajador is null or (trabajador in ('trabajador', 'familiar') and tipo_miembro = 'publico'));
+  end if;
+end $$;
+
+-- Validación de inscripciones: los trabajadores y sus familiares, con las fechas de los socios
+create or replace function eventos_validar_inscripcion()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare
+  ev eventos%rowtype;
+  act evento_actividades%rowtype;
+  ocupadas integer;
+  ahora timestamptz := now();
+  es_admin boolean := coalesce(is_admin(), false);
+  v_nac date;
+  v_edad integer;
+begin
+  -- Bloquea el evento: dos familias a la vez no pueden pasarse del aforo
+  select * into ev from eventos where id = new.evento_id for update;
+  if not found then raise exception 'El evento no existe.'; end if;
+
+  if not es_admin then
+    if not ev.activo then raise exception 'Este evento ya no está disponible.'; end if;
+    if ev.sin_inscripcion or ev.usa_concurso_texto then
+      raise exception 'Este evento no tiene inscripción.';
+    end if;
+    if ev.sorteo_realizado then raise exception 'El sorteo de este evento ya se hizo.'; end if;
+    if ev.fecha_cierre_inscripcion is not null and ahora >= ev.fecha_cierre_inscripcion then
+      raise exception 'El plazo de inscripción está cerrado.';
+    end if;
+    -- Trabajadores del Colegio y sus familiares (pantalla de trabajadores): mismas fechas que los socios
+    if new.tipo_miembro = 'publico' and new.trabajador is not null then
+      if not ev.pantalla_trabajadores then raise exception 'Este evento no tiene inscripción de trabajadores del Colegio.'; end if;
+      if ev.fecha_apertura_socios is not null and ahora < ev.fecha_apertura_socios then
+        raise exception 'La inscripción todavía no está abierta.';
+      end if;
+    elsif new.tipo_miembro = 'publico' then
+      if not ev.abierto_no_socios then raise exception 'Este evento no está abierto a no socios.'; end if;
+      if ev.fecha_apertura_no_socios is not null and ahora < ev.fecha_apertura_no_socios then
+        raise exception 'La inscripción para no socios todavía no está abierta.';
+      end if;
+      if ev.publico_solo_actividades and new.actividad_id is null then
+        raise exception 'Los no socios solo pueden apuntarse a las actividades.';
+      end if;
+      if new.es_voluntario then raise exception 'Solo los socios pueden apuntarse como voluntarios.'; end if;
+      -- Alumno externo: su curso tiene que estar entre los permitidos
+      if ev.tipo_elegibilidad = 'alumnos' and ev.elegibilidad_modo = 'curso'
+         and ev.cursos_permitidos is not null and jsonb_array_length(ev.cursos_permitidos) > 0 then
+        if not exists (select 1 from jsonb_array_elements(ev.cursos_permitidos) c
+                       where c->>'etapa' = new.alumno_etapa and c->>'curso' = new.alumno_curso) then
+          raise exception 'Este taller no es para el curso indicado.';
+        end if;
+      end if;
+    elsif ev.fecha_apertura_socios is not null and ahora < ev.fecha_apertura_socios then
+      raise exception 'La inscripción todavía no está abierta.';
+    end if;
+  end if;
+
+  -- La familia tiene que tener los datos confirmados (etapa, curso y aula): también
+  -- cuando apunta la Junta (plazas reservadas, «Apuntar» desde el panel)
+  if new.tipo_miembro in ('adulto', 'alumno') and new.socio_id is not null
+     and (select datos_revisados_en from socios where id = new.socio_id) is null then
+    if es_admin then
+      raise exception 'Esta familia no tiene los datos confirmados: no puede participar en eventos hasta que los confirme (Listados → Datos sin confirmar).';
+    end if;
+    raise exception 'Antes de apuntaros a eventos, revisad los datos de vuestra familia en Mis datos (etapa, curso y aula de cada alumno).';
+  end if;
+
+  -- Eventos por edad (p. ej. la Cabalgata): edad el día del evento
+  if new.tipo_miembro = 'alumno' and not new.es_voluntario and new.actividad_id is null and ev.elegibilidad_modo = 'edad' then
+    select fecha_nacimiento into v_nac from alumnos where id = new.alumno_id;
+    if v_nac is null then
+      raise exception 'Falta la fecha de nacimiento de este alumno o alumna: añadidla en Mis datos.';
+    end if;
+    v_edad := date_part('year', age(coalesce(ev.fecha::date, current_date), v_nac));
+    if (ev.edad_min is not null and v_edad < ev.edad_min) or (ev.edad_max is not null and v_edad > ev.edad_max) then
+      raise exception 'Este evento es para alumnos de % a % años.', coalesce(ev.edad_min, 0), coalesce(ev.edad_max, 99);
+    end if;
+  end if;
+
+  -- Misma persona apuntada dos veces a lo mismo
+  if new.tipo_miembro in ('adulto', 'alumno') and exists (
+    select 1 from evento_inscripciones i
+    where i.evento_id = new.evento_id
+      and i.actividad_id is not distinct from new.actividad_id
+      and i.es_voluntario = new.es_voluntario
+      and ((new.tipo_miembro = 'adulto' and i.adulto_id = new.adulto_id)
+        or (new.tipo_miembro = 'alumno' and i.alumno_id = new.alumno_id))
+  ) then
+    raise exception 'Ya está apuntado/a.';
+  end if;
+
+  if new.es_voluntario then
+    if ev.voluntariado_modo = 'no' then raise exception 'Este evento no busca voluntarios.'; end if;
+    if new.tipo_miembro = 'alumno' and ev.voluntariado_modo <> 'adultos_y_ninos' then
+      raise exception 'En este evento solo pueden ser voluntarios los adultos.';
+    end if;
+    -- Quien está apuntado al evento no puede ser voluntario (y al revés)
+    if exists (
+      select 1 from evento_inscripciones i where i.evento_id = new.evento_id and not i.es_voluntario
+        and ((new.tipo_miembro = 'adulto' and i.adulto_id = new.adulto_id)
+          or (new.tipo_miembro = 'alumno' and i.alumno_id = new.alumno_id))
+    ) then
+      raise exception 'Ya está apuntado/a al evento: no puede ser también voluntario/a.';
+    end if;
+    return new;   -- los voluntarios no ocupan plaza
+  end if;
+
+  if new.tipo_miembro in ('adulto', 'alumno') and exists (
+    select 1 from evento_inscripciones i where i.evento_id = new.evento_id and i.es_voluntario
+      and ((new.tipo_miembro = 'adulto' and i.adulto_id = new.adulto_id)
+        or (new.tipo_miembro = 'alumno' and i.alumno_id = new.alumno_id))
+  ) then
+    raise exception 'Está apuntado/a como voluntario/a: no puede apuntarse también al evento.';
+  end if;
+
+  -- Visita al comedor: como mucho un adulto por familia
+  if ev.plantilla = 'comedor' and new.actividad_id is null and new.socio_id is not null and exists (
+    select 1 from evento_inscripciones i
+    where i.evento_id = new.evento_id and i.socio_id = new.socio_id and i.actividad_id is null and not i.es_voluntario
+  ) then
+    raise exception 'Ya hay un adulto de vuestra familia apuntado: solo puede ir uno por familia.';
+  end if;
+
+  if new.actividad_id is not null then
+    select * into act from evento_actividades where id = new.actividad_id and evento_id = new.evento_id for update;
+    if not found then raise exception 'Esa actividad no es de este evento.'; end if;
+    -- Para una subactividad hay que estar apuntado antes al evento principal
+    if new.tipo_miembro in ('adulto', 'alumno') and not exists (
+      select 1 from evento_inscripciones i
+      where i.evento_id = new.evento_id and i.actividad_id is null and not i.es_voluntario
+        and ((new.tipo_miembro = 'adulto' and i.adulto_id = new.adulto_id)
+          or (new.tipo_miembro = 'alumno' and i.alumno_id = new.alumno_id))
+    ) then
+      raise exception 'Primero hay que apuntarse al evento principal.';
+    end if;
+    if act.aforo is not null then
+      select count(*) into ocupadas from evento_inscripciones
+        where actividad_id = new.actividad_id and not es_voluntario;
+      if ocupadas >= act.aforo then raise exception 'La actividad «%» está completa.', act.nombre; end if;
+    end if;
+    return new;
+  end if;
+
+  -- Evento principal: aforo (en los de sorteo no, se reparte al sortear)
+  -- (por parejas, como la Cabalgata: cada plaza es un alumno/a con su adulto, y solo cuentan los alumnos/as)
+  if ev.metodo_asignacion = 'aforo' and ev.aforo_total is not null
+     and (not ev.requiere_pareja_adulto_alumno or new.tipo_miembro = 'alumno') then
+    select count(*) into ocupadas from evento_inscripciones
+      where evento_id = new.evento_id and actividad_id is null and not es_voluntario
+        and (not ev.requiere_pareja_adulto_alumno or (tipo_miembro = 'alumno' and estado <> 'no_ganador'));
+    if ocupadas >= ev.aforo_total then raise exception 'El evento está completo.'; end if;
+  end if;
+
+  -- Alumnos sin ningún adulto de su familia: tienen que ir con un adulto
+  -- socio de otra familia que ya esté apuntado a este evento
+  if ev.alumnos_requieren_adulto and new.tipo_miembro = 'alumno'
+     and not exists (
+       select 1 from evento_inscripciones i
+       where i.evento_id = new.evento_id and i.socio_id = new.socio_id and i.actividad_id is null
+         and i.tipo_miembro = 'adulto'   -- vale si el adulto va al evento o es voluntario/a
+     )
+     and not (new.responsable_adulto_id is not null and exists (
+       select 1 from evento_inscripciones i
+       where i.evento_id = new.evento_id and i.actividad_id is null and i.tipo_miembro = 'adulto'
+         and i.adulto_id = new.responsable_adulto_id
+     )) then
+    raise exception 'Apunta antes a un adulto de la familia, o indica el adulto socio de otra familia que le acompaña (tiene que estar apuntado).';
+  end if;
+
+  if ev.pide_alergias and new.tipo_miembro <> 'publico' and new.tiene_alergias is null then
+    raise exception 'Indica si tiene alergias.';
+  end if;
+  return new;
+end;
+$$;
+
+
+-- Inscripción desde la pantalla de trabajadores (sin cuenta)
+--   p_datos: { nombre, email, telefono, soy_trabajador, tiene_alergias, alergias }
+--   p_familiares: [{ nombre, apellidos, edad, tiene_alergias, alergias }, ...]
+-- Devuelve { grupo, familiares: [ids] } (los ids, para el justificante del pago)
+create or replace function evento_inscribir_trabajador(p_evento_id uuid, p_datos jsonb, p_familiares jsonb default '[]')
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  e eventos;
+  v_grupo uuid := gen_random_uuid();
+  v_nombre text := btrim(coalesce(p_datos->>'nombre', ''));
+  v_email text := lower(btrim(coalesce(p_datos->>'email', '')));
+  v_tel text := nullif(btrim(coalesce(p_datos->>'telefono', '')), '');
+  f jsonb;
+  v_id uuid;
+  v_ids uuid[] := '{}';
+  k integer := 0;
+begin
+  select * into e from eventos where id = p_evento_id;
+  if not found or not e.pantalla_trabajadores then raise exception 'Este evento no tiene inscripción de trabajadores del Colegio.'; end if;
+  if (p_datos->>'soy_trabajador')::boolean is not true then
+    raise exception 'Marca la casilla «Soy trabajador o trabajadora del Colegio Juan de Valdés».';
+  end if;
+  if v_nombre = '' then raise exception 'Escribe tu nombre y apellidos completos.'; end if;
+  if v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then raise exception 'Revisa el email.'; end if;
+  if e.pide_alergias and (p_datos->>'tiene_alergias') is null then raise exception 'Indica si tienes alergias.'; end if;
+  if (p_datos->>'tiene_alergias')::boolean and nullif(btrim(coalesce(p_datos->>'alergias', '')), '') is null then
+    raise exception 'Escribe qué alergias tienes.';
+  end if;
+
+  insert into evento_inscripciones (evento_id, tipo_miembro, trabajador, grupo_id, nombre_contacto, email_contacto, telefono_contacto,
+    nombre_invitado, tiene_alergias, alergias)
+  values (p_evento_id, 'publico', 'trabajador', v_grupo, v_nombre, v_email, v_tel,
+    v_nombre, (p_datos->>'tiene_alergias')::boolean, nullif(btrim(coalesce(p_datos->>'alergias', '')), ''));
+
+  for f in select * from jsonb_array_elements(coalesce(p_familiares, '[]'::jsonb)) loop
+    k := k + 1;
+    if nullif(btrim(coalesce(f->>'nombre', '')), '') is null or nullif(btrim(coalesce(f->>'apellidos', '')), '') is null then
+      raise exception 'Familiar %: faltan el nombre o los apellidos.', k;
+    end if;
+    if nullif(f->>'edad', '') is null then raise exception 'Familiar %: escribe la edad.', k; end if;
+    if e.pide_alergias and (f->>'tiene_alergias') is null then raise exception 'Familiar %: indica si tiene alergias.', k; end if;
+    if (f->>'tiene_alergias')::boolean and nullif(btrim(coalesce(f->>'alergias', '')), '') is null then
+      raise exception 'Familiar %: escribe qué alergias tiene.', k;
+    end if;
+    insert into evento_inscripciones (evento_id, tipo_miembro, trabajador, grupo_id, nombre_contacto, email_contacto, telefono_contacto,
+      nombre_invitado, apellidos_invitado, edad, tiene_alergias, alergias)
+    values (p_evento_id, 'publico', 'familiar', v_grupo, v_nombre, v_email, v_tel,
+      btrim(f->>'nombre'), btrim(f->>'apellidos'), (f->>'edad')::integer, (f->>'tiene_alergias')::boolean, nullif(btrim(coalesce(f->>'alergias', '')), ''))
+    returning id into v_id;
+    v_ids := v_ids || v_id;
+  end loop;
+  return jsonb_build_object('grupo', v_grupo, 'familiares', to_jsonb(v_ids));
+end;
+$$;
+grant execute on function evento_inscribir_trabajador(uuid, jsonb, jsonb) to anon, authenticated;
+
