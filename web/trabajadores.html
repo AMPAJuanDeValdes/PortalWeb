@@ -119,11 +119,25 @@ const htmlAlergias = (id, quien) => `<div><span style="font-weight:700;">¿${qui
       if (t) t.hidden = e.target.value !== 'si';
     }
   });
+  // «Confirmar inscripción» no se puede pulsar hasta marcar «Soy trabajador…», contestar
+  // las alergias (de cada persona) y, con familiares, subir el justificante
+  const repasarBoton = () => {
+    const n = lista.children.length;
+    const justif = document.getElementById('tJustif');
+    const faltaJustif = !!(precio && n && !(justif.files && justif.files.length));
+    const grupos = ev.pide_alergias ? ['alT', ...[...lista.querySelectorAll('.familiar')].map(d => d.dataset.al)] : [];
+    const faltaAlergia = grupos.some(id => !caja.querySelector(`input[name="${id}"]:checked`));
+    const faltaSoy = !document.getElementById('tSoy').checked;
+    document.getElementById('enviar').disabled = faltaJustif || faltaAlergia || faltaSoy;
+  };
+  caja.addEventListener('change', repasarBoton);
+  repasarBoton();
   const repasarPago = () => {
     const n = lista.children.length;
     lista.querySelectorAll('.familiar').forEach((f, k) => { f.querySelector('.num').textContent = 'Familiar ' + (k + 1); });
     const bp = document.getElementById('bloquePago');
     bp.hidden = !(precio && n);
+    repasarBoton();
     if (precio && n) {
       document.getElementById('importe').textContent = euros(precio * n);
       document.getElementById('importeAyuda').textContent = n === 1
@@ -141,8 +155,8 @@ const htmlAlergias = (id, quien) => `<div><span style="font-weight:700;">¿${qui
       <div class="field"><label>Edad *</label><input type="number" class="fEdad" min="0" max="110" style="max-width:140px;"></div>
       ${ev.pide_alergias ? htmlAlergias(id, 'Tiene') : ''}`;
     d.dataset.al = id;
-    d.querySelector('.quitar').addEventListener('click', () => { d.remove(); repasarPago(); });
     lista.appendChild(d);
+    d.querySelector('.quitar').addEventListener('click', () => { d.remove(); repasarPago(); });
     repasarPago();
     d.querySelector('.fNombre').focus();
   });
@@ -189,7 +203,7 @@ const htmlAlergias = (id, quien) => `<div><span style="font-weight:700;">¿${qui
 
     const b = e.currentTarget; b.disabled = true; b.textContent = 'Enviando...';
     const { data: r, error: err } = await sb.rpc('evento_inscribir_trabajador', { p_evento_id: ev.id, p_datos: datos, p_familiares: familiares });
-    if (err) { b.disabled = false; b.textContent = 'Confirmar inscripción'; return error(textoError(err)); }
+    if (err) { b.textContent = 'Confirmar inscripción'; repasarBoton(); return error(textoError(err)); }
     let avisoPago = '';
     if (file && r && (r.familiares || []).length) {
       const path = `publico/${Date.now()}-${file.name.replace(/[^a-zA-Z0-9.\-_]/g, '_')}`;

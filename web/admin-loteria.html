@@ -507,8 +507,9 @@ document.getElementById('ventaForm').addEventListener('submit', async (e) => {
   const fecha = new Date(f.dia.value + 'T' + f.hora.value);
   if (fecha < new Date()) return fallo('Esa fecha ya ha pasado.');
   const b = f.querySelector('button'); b.disabled = true;
-  // El tipo «loteria» fija el resto en la base de datos: nadie se apunta y la ve todo el mundo
-  const { error } = await sb.from('eventos').insert({ plantilla: 'loteria', titulo: 'Venta de ' + camp.nombre, fecha: fecha.toISOString(), fecha_fin: new Date(f.dia.value + 'T' + f.fin.value).toISOString(), lugar, tipo_elegibilidad: 'toda_familia', activo: true });
+  // El tipo «loteria» fija el resto en la base de datos: nadie se apunta y la ve todo el mundo.
+  // Cartel: la imagen de la Lotería de Navidad (web/assets/cartel-loteria.jpg)
+  const { error } = await sb.from('eventos').insert({ plantilla: 'loteria', titulo: 'Venta de ' + camp.nombre, fecha: fecha.toISOString(), fecha_fin: new Date(f.dia.value + 'T' + f.fin.value).toISOString(), lugar, tipo_elegibilidad: 'toda_familia', activo: true, cartel_url: '/assets/cartel-loteria.jpg' });
   b.disabled = false;
   if (error) return fallo('No se pudo crear: ' + error.message);
   f.reset();
