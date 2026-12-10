@@ -11,14 +11,14 @@ const AREAS_JUNTA = [
     ['admin-sepa', 'Domiciliación SEPA'], ['admin-comprobantes', 'Comprobantes'], ['admin-firmados', 'Documentos firmados'] ] },
   { titulo: 'Actividades', color: 'eventos', enlaces: [
     ['admin-eventos', 'Eventos'], ['admin-cabalgata', 'Cabalgata'], ['admin-libros', 'Banco de Libros'],
-    ['admin-uniformes', 'Banco de Uniformes'], ['admin-mochila', 'Mochila Jugona Exploradora'], ['admin-encuestas', 'Encuestas'], ['admin-donaciones', 'Donaciones'], ['admin-loteria', 'Lotería'] ] },
+    ['admin-uniformes', 'Banco de Uniformes'], ['admin-mochila', 'Mochila Jugona Exploradora'], ['admin-encuestas', 'Encuestas'], ['admin-donaciones', 'Donaciones'], ['admin-loteria', 'Lotería'], ['admin-historial', 'Historial de inscripciones'] ] },
   { titulo: 'Comunicación', color: 'comunicacion', enlaces: [
     ['admin-email', 'Enviar email'], ['admin-documentos', 'Documentos'],
     ['admin-carrusel', 'Fotos y vídeos de portada'], ['admin-respuestas', 'Listados'], ['admin-visitas', 'Visitas a la web'] ] }
 ];
 
 // Páginas que solo usa la cuenta principal (superadmin)
-const SOLO_SUPERADMIN_PAGINAS = ['admin-importar'];
+const SOLO_SUPERADMIN_PAGINAS = ['admin-importar', 'admin-historial'];
 
 function renderNav(activePage, ctx) {
   const adulto = ctx?.adulto || ctx; // admite pasar solo el adulto por compatibilidad

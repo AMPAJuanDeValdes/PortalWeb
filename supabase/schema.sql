@@ -9227,3 +9227,179 @@ end;
 $$;
 grant execute on function evento_inscribir_trabajador(uuid, jsonb, jsonb) to anon, authenticated;
 
+
+-- ============================================================
+-- Historial de inscripciones (solo superadmin: Panel → Historial de inscripciones).
+-- Apunta, para cada evento: quién se apunta y se desapunta, los cambios de plaza
+-- (sorteo, suplentes, la Junta), los cambios de datos de una inscripción, las
+-- firmas de documentos, los justificantes de pago y los puestos de la Cabalgata.
+-- Lo escribe la base de datos con disparadores; empieza a contar desde que se instala.
+
+create table if not exists evento_registro (
+  id uuid primary key default gen_random_uuid(),
+  creado_en timestamptz not null default now(),
+  evento_id uuid,                 -- sin FK: el evento o la inscripción pueden desaparecer
+  inscripcion_id uuid,
+  socio_id uuid,
+  persona text,
+  accion text not null,           -- apunta, desapunta, plaza, datos, documento, pago, puesto
+  detalle text not null,
+  quien text not null             -- 'familia', 'junta: <nombre>', 'formulario sin cuenta', 'automatico'
+);
+create index if not exists evento_registro_evento on evento_registro (evento_id, creado_en desc);
+alter table evento_registro enable row level security;
+drop policy if exists "superadmin ve el historial de inscripciones" on evento_registro;
+create policy "superadmin ve el historial de inscripciones" on evento_registro for select using (es_admin_principal());
+grant select on evento_registro to authenticated;
+
+-- Quién hace el cambio
+create or replace function _registro_quien(p_socio uuid)
+returns text language sql stable security definer set search_path = public as $$
+  select case
+    when auth.uid() is null then 'automatico'
+    when is_admin() and (p_socio is null or p_socio is distinct from mi_socio_id()) then
+      'junta: ' || coalesce((select btrim(nombre || ' ' || coalesce(apellidos, '')) from adultos where id = auth.uid()), '')
+    else 'familia' end;
+$$;
+
+create or replace function _registro_familia(p_socio uuid)
+returns text language sql stable security definer set search_path = public as $$
+  select case when p_socio is null then null else
+    (select coalesce('socio nº ' || s.numero_socio_completo, 'familia socia') from socios s where s.id = p_socio) end;
+$$;
+
+-- Inscripciones
+create or replace function evento_registro_inscripciones()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare
+  i evento_inscripciones := coalesce(new, old);
+  v_quien text;
+  v_persona text;
+  v_que text;
+  v_fam text;
+  v_cambios text[];
+  k text;
+  v_nombres jsonb := '{"tiene_alergias":"alergias (sí/no)","alergias":"alergias","responsable_adulto_id":"adulto responsable","edad":"edad","alumno_aula":"aula","nombre_invitado":"nombre","apellidos_invitado":"apellidos","nombre_contacto":"nombre de contacto","email_contacto":"email","telefono_contacto":"teléfono","dni_invitado":"DNI","observaciones":"observaciones","adulto_id":"adulto","alumno_id":"alumno o alumna","alumno_nombre":"nombre del alumno o alumna","alumno_curso":"curso","actividad_id":"actividad","es_voluntario":"voluntario","gratis_junta":"gratis (Junta)","asistencia":"asistencia","confirmar_hasta":"plazo para confirmar"}';
+begin
+  v_quien := _registro_quien(i.socio_id);
+  if v_quien = 'automatico' and tg_op = 'INSERT' and i.socio_id is null then v_quien := 'formulario sin cuenta'; end if;
+  v_persona := btrim(coalesce(_nombre_inscrito(i), ''));
+  v_fam := _registro_familia(i.socio_id);
+  v_que := case when i.es_voluntario then ' como voluntario' when i.actividad_id is not null then ' a una actividad'
+                when i.trabajador = 'trabajador' then ' (trabajador del Colegio)' when i.trabajador = 'familiar' then ' (familiar de trabajador)'
+                when i.gratis_junta then ' (gratis, por la Junta)' else '' end;
+
+  if tg_op = 'INSERT' then
+    insert into evento_registro (evento_id, inscripcion_id, socio_id, persona, accion, detalle, quien)
+    values (i.evento_id, i.id, i.socio_id, v_persona, 'apunta', 'Se apunta' || v_que || coalesce(' (' || v_fam || ')', '') || '.', v_quien);
+  elsif tg_op = 'DELETE' then
+    insert into evento_registro (evento_id, inscripcion_id, socio_id, persona, accion, detalle, quien)
+    values (i.evento_id, i.id, i.socio_id, v_persona, 'desapunta',
+      case when v_quien like 'junta:%' then 'La Junta borra la inscripción' else 'Se desapunta' end
+      || case when old.estado = 'ganador' then ' (tenía plaza)' when old.suplente_orden is not null then ' (era suplente nº ' || old.suplente_orden || ')' else '' end
+      || coalesce(' (' || v_fam || ')', '') || '.', v_quien);
+  else
+    -- Plaza: estado del sorteo y suplentes
+    if new.estado is distinct from old.estado or new.suplente_orden is distinct from old.suplente_orden then
+      insert into evento_registro (evento_id, inscripcion_id, socio_id, persona, accion, detalle, quien)
+      values (i.evento_id, i.id, i.socio_id, v_persona, 'plaza',
+        case
+          when new.estado = 'ganador' and old.estado = 'no_ganador' and old.suplente_orden is not null then 'Entra con plaza (era suplente nº ' || old.suplente_orden || ').'
+          when new.estado = 'ganador' then 'Tiene plaza.'
+          when new.estado = 'no_ganador' and new.suplente_orden is not null then 'Suplente nº ' || new.suplente_orden || '.'
+          when new.estado = 'no_ganador' then 'Sin plaza.'
+          when new.estado = 'pendiente' then 'Vuelve a «pendiente» (sorteo deshecho).'
+          else 'Estado: ' || coalesce(new.estado, '') || '.' end
+        || case when old.estado = 'ganador' and new.estado <> 'ganador' then ' Pierde la plaza.' else '' end, v_quien);
+    end if;
+    -- Datos que cambian
+    select array_agg(coalesce(v_nombres ->> d.key, d.key) order by d.key) into v_cambios
+    from jsonb_each(to_jsonb(new)) d
+    where d.key not in ('estado', 'suplente_orden', 'promovido_en', 'asistencia_en', 'created_at', 'updated_at', 'grupo_id', 'id', 'evento_id', 'socio_id')
+      and d.value is distinct from (to_jsonb(old) -> d.key);
+    if v_cambios is not null then
+      insert into evento_registro (evento_id, inscripcion_id, socio_id, persona, accion, detalle, quien)
+      values (i.evento_id, i.id, i.socio_id, v_persona, 'datos', 'Cambia: ' || array_to_string(v_cambios, ', ') || '.', v_quien);
+    end if;
+  end if;
+  return coalesce(new, old);
+end;
+$$;
+drop trigger if exists evento_inscripciones_registro on evento_inscripciones;
+create trigger evento_inscripciones_registro after insert or update or delete on evento_inscripciones
+  for each row execute function evento_registro_inscripciones();
+
+-- Documentos firmados
+create or replace function evento_registro_documentos()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare r documentos_evento_respuestas := coalesce(new, old); d documentos_evento; v_persona text;
+begin
+  select * into d from documentos_evento where id = r.documento_evento_id;
+  if d.evento_id is null then return coalesce(new, old); end if;
+  v_persona := coalesce((select btrim(nombre || ' ' || coalesce(apellidos, '')) from alumnos where id = r.alumno_id),
+                        (select btrim(nombre || ' ' || coalesce(apellidos, '')) from adultos where id = r.adulto_id),
+                        (select _nombre_inscrito(i) from evento_inscripciones i where i.id = r.evento_inscripcion_id));
+  insert into evento_registro (evento_id, inscripcion_id, socio_id, persona, accion, detalle, quien)
+  values (d.evento_id, r.evento_inscripcion_id, r.socio_id, v_persona, 'documento',
+    case when tg_op = 'INSERT' then 'Firma el documento «' else 'Se borra la firma del documento «' end || d.titulo || '».',
+    _registro_quien(r.socio_id));
+  return coalesce(new, old);
+end;
+$$;
+drop trigger if exists documentos_evento_respuestas_registro on documentos_evento_respuestas;
+create trigger documentos_evento_respuestas_registro after insert or delete on documentos_evento_respuestas
+  for each row execute function evento_registro_documentos();
+
+-- Justificantes de pago de eventos
+create or replace function evento_registro_pagos()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare c comprobantes_pago := coalesce(new, old); i evento_inscripciones; v_det text;
+begin
+  if c.evento_inscripcion_id is null then return coalesce(new, old); end if;
+  select * into i from evento_inscripciones where id = c.evento_inscripcion_id;
+  if i.id is null then return coalesce(new, old); end if;   -- la inscripción ya se ha borrado (queda en su «desapunta»)
+  v_det := case
+    when tg_op = 'INSERT' then 'Sube el justificante' || coalesce(' (' || c.importe || ' €)', '') || '.'
+    when tg_op = 'DELETE' then 'Se borra el justificante.'
+    when new.verificado and not old.verificado then 'La Junta da el pago por bueno.'
+    when old.verificado and not new.verificado then 'La Junta quita el «pagado».'
+    else null end;
+  if v_det is not null then
+    insert into evento_registro (evento_id, inscripcion_id, socio_id, persona, accion, detalle, quien)
+    values (i.evento_id, c.evento_inscripcion_id, coalesce(c.socio_id, i.socio_id), btrim(coalesce(_nombre_inscrito(i), '')),
+      'pago', (case when c.tipo = 'disfraz_evento' then 'Vestuario: ' else '' end) || v_det,
+      case when _registro_quien(c.socio_id) = 'automatico' and tg_op = 'INSERT' then 'formulario sin cuenta' else _registro_quien(c.socio_id) end);
+  end if;
+  return coalesce(new, old);
+end;
+$$;
+drop trigger if exists comprobantes_pago_registro_eventos on comprobantes_pago;
+create trigger comprobantes_pago_registro_eventos after insert or update or delete on comprobantes_pago
+  for each row execute function evento_registro_pagos();
+
+-- Puestos de la Cabalgata (Rey, pajes…)
+create or replace function evento_registro_puestos()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare p evento_postulaciones := coalesce(new, old); v_det text; v_persona text;
+begin
+  v_persona := (select btrim(nombre || ' ' || coalesce(apellidos, '')) from adultos where id = p.adulto_id);
+  v_det := case
+    when tg_op = 'INSERT' then 'Se postula como ' || p.puesto || '.'
+    when tg_op = 'DELETE' then 'Retira la postulación de ' || p.puesto || '.'
+    when new.estado is distinct from old.estado then
+      case when new.estado = 'elegido' then 'Elegido como ' || p.puesto || '.' else 'Deja de estar elegido como ' || p.puesto || '.' end
+    when to_jsonb(new) ->> 'suplente_orden' is distinct from to_jsonb(old) ->> 'suplente_orden' and to_jsonb(new) ->> 'suplente_orden' is not null then
+      'Suplente nº ' || (to_jsonb(new) ->> 'suplente_orden') || ' de ' || p.puesto || '.'
+    when new.puesto is distinct from old.puesto then 'Cambia de puesto: de ' || old.puesto || ' a ' || new.puesto || '.'
+    else null end;
+  if v_det is not null then
+    insert into evento_registro (evento_id, socio_id, persona, accion, detalle, quien)
+    values (p.evento_id, p.socio_id, v_persona, 'puesto', v_det, _registro_quien(p.socio_id));
+  end if;
+  return coalesce(new, old);
+end;
+$$;
+drop trigger if exists evento_postulaciones_registro on evento_postulaciones;
+create trigger evento_postulaciones_registro after insert or update or delete on evento_postulaciones
+  for each row execute function evento_registro_puestos();
+
